@@ -183,6 +183,6 @@ namespace LanRelay
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using (var f = File.Create(name)) encoder.Save(f);
         }
-#endif
     }
 }
+#endif
