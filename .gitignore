@@ -1,0 +1,30 @@
+# Compiled output and local test captures
+/build/
+/bin/
+/obj/
+*.exe
+*.pdb
+*.user
+*.suo
+.vs/
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+Thumbs.db
+.DS_Store
+
+# Keep only the shared editor tasks
+.vscode/*
+!.vscode/tasks.json
+
+# Local settings, proxy secrets and device artifacts
+options.txt
+.env
+.env.*
+*.pfx
+*.key
+*.pem
+*.img
+*.ipsw
+*.zip

@@ -1,0 +1,62 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "PadRelay: Build",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}\\build.ps1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "PadRelay: Run",
+      "type": "process",
+      "command": "${workspaceFolder}\\build\\PadRelay.exe",
+      "dependsOn": "PadRelay: Build",
+      "problemMatcher": []
+    },
+    {
+      "label": "PadRelay: Build tests",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}\\build.ps1",
+        "-Test"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "PadRelay: Offline tests",
+      "type": "process",
+      "command": "python.exe",
+      "args": [
+        "-I",
+        "-B",
+        "${workspaceFolder}\\tests\\integration.py",
+        "${workspaceFolder}\\build\\ServerTest.exe"
+      ],
+      "dependsOn": "PadRelay: Build tests",
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}
