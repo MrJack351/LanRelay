@@ -7,7 +7,7 @@ using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
-namespace PadRelay
+namespace LanRelay
 {
     public sealed class LanOption
     {

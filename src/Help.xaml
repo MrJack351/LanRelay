@@ -1,5 +1,5 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="平板更新代理 · 使用说明" Width="530" Height="570" FontFamily="Microsoft YaHei UI"
+        Title="LanRelay · 使用说明" Width="530" Height="570" FontFamily="Microsoft YaHei UI"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize" Background="#FFFFFF" Foreground="#19304E" FontSize="14">
  <ScrollViewer Background="White" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
   <StackPanel Margin="26,20,26,18">
@@ -7,18 +7,18 @@
      <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="LineHeight" Value="23"/></Style>
      <Style x:Key="Title" TargetType="TextBlock"><Setter Property="FontSize" Value="16"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Margin" Value="0,13,0,5"/></Style>
    </StackPanel.Resources>
-   <TextBlock FontSize="21" LineHeight="30" FontWeight="Bold" Text="用电脑代理更新平板"/>
+   <TextBlock FontSize="21" LineHeight="30" FontWeight="Bold" Text="让手机或平板使用电脑代理"/>
    <TextBlock Style="{StaticResource Title}" Text="1   让两台设备连到同一路由器"/>
-   <TextBlock Text="电脑可以插网线。打开 Clash 等代理软件并启用系统代理。主窗口显示「共享中」后，点「测试连接」检查电脑到更新站点的连接。"/>
-   <TextBlock Style="{StaticResource Title}" Text="2   在平板的安装器中填写代理"/>
-   <TextBlock Text="在启动菜单点「安装与更新」→「检查新版本」。选择 Wi-Fi，在「HTTP 代理（可选）」中填写下方地址，不用加 http://。"/>
+   <TextBlock Text="电脑可以插网线。打开 Clash 等代理软件并启用系统代理。保持电脑和代理软件运行。每次只限同网段一台设备，建议在可信网络使用。"/>
+   <TextBlock Style="{StaticResource Title}" Text="2   在设备的 Wi-Fi 设置中选择手动代理"/>
+   <TextBlock Text="将下方冒号左侧填写到服务器或主机名，右侧数字填入端口。无需认证。设备若只有一个输入框，请填写完整地址。"/>
    <Border Background="#EDF4FF" CornerRadius="8" Padding="12,8" Margin="0,7,0,0">
     <TextBlock x:Name="ActualAddress" FontSize="20" FontWeight="Bold" Foreground="#1B54C9" FontFamily="Consolas"/>
    </Border>
-   <TextBlock Style="{StaticResource Title}" Text="3   保持电脑和代理运行，直至更新完成"/>
-   <TextBlock Text="先更新安装环境。平板重启后再次进「安装与更新」，选择更新到目标版本。若再次出现 Wi-Fi 页面，请重新填代理。不要选「全新安装」。"/>
+   <TextBlock Style="{StaticResource Title}" Text="3   按需切换放行范围"/>
+   <TextBlock Text="「全部放行」将支持的请求交给电脑代理处理。「指定放行」只允许列表中的域名、子域和 IP。点铅笔编辑，切换立即生效，重开程序会保留选择。"/>
    <Border Background="#F3F6FB" Padding="13,9" Margin="0,13,0,0" CornerRadius="8">
-    <TextBlock FontSize="13" Foreground="#4D627C" LineHeight="21" Text="连不上时请检查访客网络隔离和防火墙的专用网络权限。若电脑换了网络，点「重新检测」。修改设置前请停止共享。只支持 HTTP 或混合代理，每次仅绑定一台设备。"/>
+    <TextBlock FontSize="13" Foreground="#4D627C" LineHeight="21" Text="用手机浏览器确认网页能否打开。部分应用忽略 Wi-Fi 代理，UDP 不经此程序。切换设备时请停止再开启共享。不再使用时，把设备的 Wi-Fi 代理改回原设置。"/>
    </Border>
    <Button x:Name="CloseHelp" IsCancel="True" Content="知道了" HorizontalAlignment="Right" Margin="0,13,0,0" Width="96" Padding="10,6" Background="#205CDF" Foreground="White" BorderThickness="0" Cursor="Hand"/>
   </StackPanel>

@@ -8,9 +8,9 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace PadRelay
+namespace LanRelay
 {
-    // This listener only forwards CONNECT tunnels. No TLS interception, URL or file logging.
+    // HTTP CONNECT and one plain HTTP request per connection. No TLS interception.
     public sealed class Relay : IDisposable
     {
         readonly TcpListener listener;
@@ -23,13 +23,15 @@ namespace PadRelay
         volatile bool stopped;
         long bytes;
         int active;
-        volatile string peer, notice, lastHost;
+        volatile string peer, notice, lastHost, blockedHost;
+        volatile AccessPolicy policy;
         volatile bool failed;
         public long Bytes { get { return Interlocked.Read(ref bytes); } }
         public int Active { get { return Volatile.Read(ref active); } }
         public string Peer { get { return peer; } }
         public string Notice { get { return notice; } }
         public string LastHost { get { return lastHost; } }
+        public string BlockedHost { get { return blockedHost; } }
         public bool Failed { get { return failed; } }
 
         sealed class Link : IDisposable
@@ -38,17 +40,22 @@ namespace PadRelay
             internal readonly TcpClient Remote = new TcpClient(AddressFamily.InterNetwork);
             internal volatile int Last = Environment.TickCount;
             internal volatile bool Streaming;
+            internal string Host;
+            internal int Port;
+            internal bool Tunnel;
             internal Link(TcpClient client) { Client = client; }
             public void Dispose() { Client.Close(); Remote.Close(); }
         }
 
         public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
-        public Relay(LanOption local, int port, string host, int proxyPort, string tablet, bool loopbackOnly = false)
+        public Relay(LanOption local, int port, string host, int proxyPort, string tablet, bool loopbackOnly = false,
+                     AccessPolicy policy = null)
         {
             lan = local;
             upstream = host;
             upstreamPort = proxyPort;
             peer = tablet;
+            this.policy = policy ?? AccessPolicy.Create(AccessMode.All, "");
             listener = new TcpListener(loopbackOnly ? IPAddress.Loopback : lan.Address, port);
             listener.ExclusiveAddressUse = true;
             listener.Start(72);
@@ -101,14 +108,19 @@ namespace PadRelay
             }
         }
 
-        internal static bool Allowed(string host)
+        public void SetPolicy(AccessPolicy next)
         {
-            if (host.Length > 253 || !Regex.IsMatch(host, @"\A[a-z0-9-]+(?:\.[a-z0-9-]+)+\z")) return false;
-            return host == "github.com" || host == "api.github.com"
-                || host.EndsWith(".githubusercontent.com", StringComparison.Ordinal)
-                || host.EndsWith(".github.com", StringComparison.Ordinal)
-                || host == "apple.com" || host.EndsWith(".apple.com", StringComparison.Ordinal)
-                || host == "cdn-apple.com" || host.EndsWith(".cdn-apple.com", StringComparison.Ordinal);
+            if (next == null) throw new ArgumentNullException("next");
+            var close = new List<Link>();
+            lock (sync)
+            {
+                policy = next;
+                notice = null;
+                foreach (var link in links)
+                    if (link.Host != null && !next.Allows(link.Host, link.Port, link.Tunnel))
+                        close.Add(link);
+            }
+            foreach (var link in close) link.Dispose();
         }
 
         sealed class Header
@@ -150,6 +162,95 @@ namespace PadRelay
             return Send(stream, "HTTP/1.1 " + reason + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         }
 
+        sealed class Request
+        {
+            public string Host, Outgoing;
+            public int Port;
+            public long Length;
+            public bool Tunnel, Expect;
+        }
+
+        static readonly Encoding Wire = Encoding.GetEncoding(28591);
+        static string Authority(string host, int port)
+        {
+            return (host.Contains(":") ? "[" + host + "]" : host) + ":" + port;
+        }
+
+        static Request Parse(Header h)
+        {
+            var match = Regex.Match(h.First, @"\ACONNECT (\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]{1,254}):([0-9]{1,5}) HTTP/1\.[01]\z");
+            string host;
+            if (match.Success)
+            {
+                string value = match.Groups[1].Value;
+                if (value.StartsWith("[")) value = value.Substring(1, value.Length - 2);
+                if (!AccessPolicy.TryNormalizeHost(value, out host)) return null;
+                int port = Int32.Parse(match.Groups[2].Value);
+                return new Request { Host = host, Port = port, Tunnel = true };
+            }
+            // Force connection close and a single unambiguous length. No additional
+            // request on the same socket may skip destination checks.
+            match = Regex.Match(h.First, @"\A(GET|POST|HEAD|PUT|DELETE|PATCH|OPTIONS) (http://[!-~]+) HTTP/1\.[01]\z");
+            if (!match.Success) return null;
+            string url = match.Groups[2].Value;
+            Uri uri;
+            if (url.Contains("\\") || url.Contains("#") || !Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+                uri.Scheme != Uri.UriSchemeHttp || uri.UserInfo.Length != 0 ||
+                !AccessPolicy.TryNormalizeHost(uri.Host.Trim('[',']'), out host)) return null;
+            var req = new Request { Host = host, Port = uri.Port };
+            string endpoint = Authority(host, req.Port);
+            if (req.Port == 80) endpoint = endpoint.Substring(0, endpoint.Length - 3);
+            var sb = new StringBuilder(match.Groups[1].Value + " http://" + endpoint + uri.PathAndQuery +
+                                       " HTTP/1.1\r\nHost: " + endpoint + "\r\n");
+            bool haveLength = false;
+            string[] lines = Wire.GetString(h.Data, 0, h.End - 4).Split(new[]{"\r\n"}, StringSplitOptions.None);
+            for (int i = 1; i < lines.Length; ++i)
+            {
+                string line = lines[i];
+                int colon = line.IndexOf(':');
+                if (colon <= 0 || !Regex.IsMatch(line.Substring(0, colon), @"\A[A-Za-z0-9!#$%&'*+.^_|~-]+\z") ||
+                    Regex.IsMatch(line, @"[\x00-\x08\x0a-\x1f\x7f]")) return null;
+                string name = line.Substring(0, colon).ToLowerInvariant();
+                string value = line.Substring(colon + 1).Trim(' ', '\t');
+                switch (name)
+                {
+                    case "transfer-encoding": case "upgrade": case "trailer": return null;
+                    case "connection": case "proxy-connection": case "keep-alive": case "proxy-authorization":
+                    case "host": case "te": continue;
+                    case "expect":
+                        if (!String.Equals(value, "100-continue", StringComparison.OrdinalIgnoreCase)) return null;
+                        req.Expect = true; continue;
+                    case "content-length":
+                        if (haveLength || !Regex.IsMatch(value, @"\A[0-9]{1,19}\z") || !Int64.TryParse(value, out req.Length))
+                            return null;
+                        haveLength = true;
+                        sb.Append("Content-Length: ").Append(req.Length).Append("\r\n");
+                        continue;
+                    default: sb.Append(line).Append("\r\n"); break;
+                }
+            }
+            req.Outgoing = sb.Append("Connection: close\r\n\r\n").ToString();
+            return req;
+        }
+
+        static async Task SendBody(Link link, Request request, Header req, NetworkStream client, NetworkStream proxy)
+        {
+            long left = request.Length;
+            int extra = (int)Math.Min(left, req.Count - req.End);
+            if (extra > 0) await proxy.WriteAsync(req.Data, req.End, extra).ConfigureAwait(false);
+            left -= extra;
+            if (left == 0) return;
+            byte[] block = new byte[65536];
+            while (left > 0)
+            {
+                int read = await client.ReadAsync(block, 0, (int)Math.Min(left, block.Length)).ConfigureAwait(false);
+                if (read == 0) throw new EndOfStreamException();
+                await proxy.WriteAsync(block, 0, read).ConfigureAwait(false);
+                link.Last = Environment.TickCount;
+                left -= read;
+            }
+        }
+
         async void Serve(Link link, IPAddress ip)
         {
             bool counted = false, local = ip.Equals(lan.Address);
@@ -161,44 +262,62 @@ namespace PadRelay
                 downstream = link.Client.GetStream();
                 Header req = await ReadHeader(downstream).ConfigureAwait(false);
                 if (req == null || stopped) return;
-                Match match = Regex.Match(req.First, @"\ACONNECT ([A-Za-z0-9.-]{1,253}):443 HTTP/1\.[01]\z");
-                string host = match.Groups[1].Value.ToLowerInvariant();
-                if (!match.Success || !Allowed(host))
+                Request target = Parse(req);
+                bool allowed = false;
+                string source = ip.ToString();
+                lock (sync)
                 {
-                    if (!local && peer == ip.ToString()) notice = "已拦截更新范围以外的请求。";
+                    if (!local && !String.IsNullOrEmpty(peer) && peer != source)
+                        notice = "另一台设备已绑定。需要切换设备时，请停止后重新共享。";
+                    else if (target != null && policy.Allows(target.Host, target.Port, target.Tunnel))
+                    {
+                        if (!local && String.IsNullOrEmpty(peer)) peer = source;
+                        link.Host = target.Host;
+                        link.Port = target.Port;
+                        link.Tunnel = target.Tunnel;
+                        allowed = true;
+                    }
+                    else if (target != null)
+                    {
+                        blockedHost = target.Host;
+                        notice = "已拦截 " + target.Host + "，可点「指定放行」添加。";
+                    }
+                }
+                if (!allowed)
+                {
                     await Reject(downstream, "403 Forbidden").ConfigureAwait(false);
                     return;
                 }
-                if (!local)
-                {
-                    lock (sync) if (String.IsNullOrEmpty(peer)) peer = ip.ToString();
-                    if (peer != ip.ToString())
-                    {
-                        notice = "已限制其他设备。若平板地址已变，请停止后重新开启。";
-                        await Reject(downstream, "403 Forbidden").ConfigureAwait(false);
-                        return;
-                    }
-                }
-
+                string host = target.Host;
                 await link.Remote.ConnectAsync(upstream, upstreamPort).ConfigureAwait(false);
                 link.Remote.NoDelay = true;
                 NetworkStream remote = link.Remote.GetStream();
-                string destination = host + ":443";
-                await Send(remote, "CONNECT " + destination + " HTTP/1.1\r\nHost: " + destination + "\r\n\r\n").ConfigureAwait(false);
-                Header response = await ReadHeader(remote).ConfigureAwait(false);
-                if (response == null || !Regex.IsMatch(response.First, @"\AHTTP/1\.[01] 200(?: |$)"))
+                if (target.Tunnel)
                 {
-                    if (!local) notice = "电脑代理未能连接 " + host + "，请检查节点或规则。";
-                    await Reject(downstream, "502 Bad Gateway").ConfigureAwait(false);
-                    return;
+                    string destination = Authority(host, target.Port);
+                    await Send(remote, "CONNECT " + destination + " HTTP/1.1\r\nHost: " + destination + "\r\n\r\n").ConfigureAwait(false);
+                    Header response = await ReadHeader(remote).ConfigureAwait(false);
+                    if (response == null || !Regex.IsMatch(response.First, @"\AHTTP/1\.[01] 200(?: |$)"))
+                    {
+                        if (!local) notice = "电脑代理未能连接 " + host + "，请检查节点或规则。";
+                        await Reject(downstream, "502 Bad Gateway").ConfigureAwait(false);
+                        return;
+                    }
+                    committed = true;
+                    await Send(downstream, "HTTP/1.1 200 Connection Established\r\n\r\n").ConfigureAwait(false);
+                    if (response.Count > response.End)
+                        await downstream.WriteAsync(response.Data, response.End, response.Count-response.End).ConfigureAwait(false);
+                    if (req.Count > req.End)
+                        await remote.WriteAsync(req.Data, req.End, req.Count-req.End).ConfigureAwait(false);
                 }
-
-                committed = true;
-                await Send(downstream, "HTTP/1.1 200 Connection Established\r\n\r\n").ConfigureAwait(false);
-                if (response.Count > response.End)
-                    await downstream.WriteAsync(response.Data, response.End, response.Count-response.End).ConfigureAwait(false);
-                if (req.Count > req.End)
-                    await remote.WriteAsync(req.Data, req.End, req.Count-req.End).ConfigureAwait(false);
+                else
+                {
+                    byte[] header = Wire.GetBytes(target.Outgoing);
+                    await remote.WriteAsync(header, 0, header.Length).ConfigureAwait(false);
+                    if (target.Expect && target.Length != 0)
+                        await Send(downstream, "HTTP/1.1 100 Continue\r\n\r\n").ConfigureAwait(false);
+                    committed = true;
+                }
                 link.Last = Environment.TickCount;
                 link.Streaming = true;
                 if (!local)
@@ -209,16 +328,18 @@ namespace PadRelay
                     Interlocked.Increment(ref active);
                 }
                 Task download = Pump(link, remote, downstream, !local);
-                Task upload = Pump(link, downstream, remote, false);
-                await Task.WhenAny(upload, download).ConfigureAwait(false);
-                link.Dispose();
+                Task upload = target.Tunnel ? Pump(link, downstream, remote, false)
+                    : SendBody(link, target, req, downstream, remote);
+                Task done = await Task.WhenAny(upload, download).ConfigureAwait(false);
+                if (target.Tunnel || done == download || upload.IsFaulted || upload.IsCanceled) link.Dispose();
                 await Task.WhenAll(download, upload).ConfigureAwait(false);
             }
             catch (Exception)
             {
-                if (!committed && !stopped && downstream != null)
+                if (!committed && !stopped && downstream != null && link.Host != null)
                 {
-                    if (!local && peer == ip.ToString()) notice = "电脑代理无响应，请检查代理软件是否在运行。";
+                    if (!local && peer == ip.ToString() && policy.Allows(link.Host, link.Port, link.Tunnel))
+                        notice = "电脑代理无响应，请检查代理软件是否在运行。";
                     try
                     {
                         byte[] err = Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");

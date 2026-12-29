@@ -2,7 +2,7 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "PadRelay: Build",
+      "label": "LanRelay: Build",
       "type": "process",
       "command": "powershell.exe",
       "args": [
@@ -20,14 +20,14 @@
       "problemMatcher": "$msCompile"
     },
     {
-      "label": "PadRelay: Run",
+      "label": "LanRelay: Run",
       "type": "process",
-      "command": "${workspaceFolder}\\build\\PadRelay.exe",
-      "dependsOn": "PadRelay: Build",
+      "command": "${workspaceFolder}\\build\\LanRelay.exe",
+      "dependsOn": "LanRelay: Build",
       "problemMatcher": []
     },
     {
-      "label": "PadRelay: Build tests",
+      "label": "LanRelay: Build tests",
       "type": "process",
       "command": "powershell.exe",
       "args": [
@@ -42,7 +42,7 @@
       "problemMatcher": "$msCompile"
     },
     {
-      "label": "PadRelay: Offline tests",
+      "label": "LanRelay: Offline tests",
       "type": "process",
       "command": "python.exe",
       "args": [
@@ -51,7 +51,7 @@
         "${workspaceFolder}\\tests\\integration.py",
         "${workspaceFolder}\\build\\ServerTest.exe"
       ],
-      "dependsOn": "PadRelay: Build tests",
+      "dependsOn": "LanRelay: Build tests",
       "group": {
         "kind": "test",
         "isDefault": true

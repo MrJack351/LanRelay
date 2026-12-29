@@ -2,33 +2,29 @@
 
 [返回首页](../README.md) · [发布检查](releasing.md)
 
-## 环境
+## 开发环境
 
-- 使用 64 位 Windows 10 或 Windows 11，安装 .NET Framework 4.8 和 Windows PowerShell 5.1。
-- 构建脚本调用 `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`。代码使用该编译器支持的 C# 语法。无需还原 NuGet 包。
-- 离线集成测试使用 Python 3.10 或以上版本的标准库。正式版运行和编译不依赖 Python。
+在 64 位 Windows 10 或 11 上使用 Windows PowerShell 5.1 和 .NET Framework 4.8。构建调用 `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`。源码需兼容该编译器，无需还原 NuGet 包或安装 .NET SDK。离线集成测试另需 Python 3.10 或以上版本，只使用标准库。
 
-## 在 VS Code 中操作
+## 构建
 
-打开项目根目录而非单独的源文件。按 **Ctrl+Shift+B** 构建正式版。也可以从「终端 → 运行任务」选择以下任务。
-
-| 任务 | 行为 |
-| --- | --- |
-| `PadRelay: Build` | 生成 `build\PadRelay.exe` |
-| `PadRelay: Run` | 先构建再运行。使用当前用户配置，首次运行会尝试开启共享 |
-| `PadRelay: Build tests` | 编译测试版 GUI 与测试服务器，不执行测试 |
-| `PadRelay: Offline tests` | 编译测试程序并在回环地址执行集成测试，需要 PATH 中的 `python.exe` |
-
-如提示输出文件正在使用，请先关闭从 `build` 运行的 PadRelay。项目使用 PowerShell 脚本编译，无需在 VS Code 中选择解决方案。
-
-## 命令行构建
-
-在仓库根目录执行下列命令。图标由 `src\Icon.cs` 生成，两个 XAML 文件作为资源嵌入可执行文件，因此分发时只需正式版 EXE。
+在项目根目录打开 PowerShell。
 
 ```powershell
 .\build.ps1
-.\build\PadRelay.exe
+.\build\LanRelay.exe
 ```
+
+图标由构建脚本生成，XAML 资源嵌入正式版 EXE。分发时只需 `build\LanRelay.exe`。若编译提示文件被占用，先关闭从构建目录运行的程序再试。
+
+在 VS Code 中打开整个项目，按 **Ctrl+Shift+B** 构建。也可选择「终端 → 运行任务」。
+
+| 任务 | 行为 |
+| --- | --- |
+| `LanRelay: Build` | 编译正式版 |
+| `LanRelay: Run` | 先构建再运行。首次启动默认尝试开启共享 |
+| `LanRelay: Build tests` | 编译测试版 GUI 和测试服务器 |
+| `LanRelay: Offline tests` | 编译后执行离线集成测试，需要 PATH 中的 `python.exe` |
 
 ## 验证
 
@@ -39,43 +35,38 @@
 python.exe -I -B .\tests\integration.py .\build\ServerTest.exe
 ```
 
-测试服务器和模拟上游只监听 `127.0.0.1` 的临时端口，不依赖网卡、Clash、真实平板或外网。测试覆盖空 TCP 探测、拒绝非 CONNECT 请求及非许可域名或端口、四路并发二进制传输、停止时断开现存连接和释放端口。该测试不能替代真实局域网下的平板接入验证。
+测试服务器和模拟上游只监听回环地址。覆盖设备绑定、域名与子域匹配、精确 IP、HTTP GET / POST、并发隧道、上游拒绝、策略切换和停止后释放端口。无需外网或真实手机。
 
-### 可选的联网下载校验
+### 可选的下载校验
 
 ```powershell
 .\build.ps1
 powershell.exe -NoProfile -File .\tests\verify-download.ps1
 ```
 
-请先配置可用的 Windows 系统 HTTP 代理。脚本将正式版程序集加载到独立进程，只在回环地址监听，经过电脑代理从上游 v1.0.0 下载小型发布清单 `prebuilt-manifest.json`，核对 SHA-256 和转发字节数。网络错误、代理未启用或上游附件变更均可能使测试失败。
+先开启 Windows 系统 HTTP 代理。脚本通过正式版中的转发代码，从本仓库 v1.0.0 读取旧版 `PadRelay.exe` 作为固定测试样本，核对 SHA-256 和传输量，不运行下载的程序。上游代理不可用、GitHub 网络异常或附件变化均可能导致校验失败。
 
-### 可选的桌面冒烟测试
+### 桌面和真机验证
 
-```powershell
-.\build.ps1 -Test
-.\build\Preview.exe .\build\running.png .\build\stopped.png .\build\help.png
-```
+1. 确保在可信的测试网络内。运行程序后选择实际连接的网卡，检查共享地址与端口。
+2. 在「全部放行」下测试 `www.google.com` 和 `github.com`。检查客户端浏览器能否访问上游允许的目标，并确认电脑显示设备地址和传输量。
+3. 切到「指定放行」，只添加测试域名。确认允许的域名及其子域可访问，列表外目标被拦截。检查最近拦截项和快捷添加功能。
+4. 保持两个不同目标的活动连接，收紧规则。确认合规连接保留、被移除的连接断开。
+5. 重启后核对模式和列表，再切换网线与 Wi-Fi，重新检测共享地址。结束后还原客户端 Wi-Fi 代理。
 
-需要可用的桌面、私有网络、系统代理和空闲的 18080 端口。此测试会短时在局域网开启真实共享、验证更新域名的 TLS 连接、检查停止重开及非法设置，并渲染界面。输出图片可能包含本机网卡和地址，不要直接提交。
-
-### 真机验收
-
-1. 在同一可信网络内分别测试电脑使用有线和 Wi-Fi 两种情况。
-2. 检查程序选中真实网卡。点「测试连接」后，平板不应被本机自测占用。
-3. 填写平板端代理，检查更新。确认平板地址正确，下载时计数增加。
-4. 等下载完成后停止共享，确认再次开启仍可连接。测试网络切换后重新检测和变更端口的操作。
+仅做本机测试无法确认无线客户端之间是否允许互访。用于排错的截图可能包含真实地址，不要直接提交到仓库。
 
 ## 代码结构
 
-| 文件 | 职责 |
+| 模块 | 职责 |
 | --- | --- |
-| [src/App.cs](../src/App.cs) | WPF 入口、设置、网络变化、连接测试和流量显示 |
-| [src/Main.xaml](../src/Main.xaml) · [src/Help.xaml](../src/Help.xaml) | 主界面和操作说明 |
-| [src/NetworkInfo.cs](../src/NetworkInfo.cs) | 筛选网卡、判断同网段、读取和解析系统代理 |
-| [src/Relay.cs](../src/Relay.cs) | 限制来源与目标，建立上游 CONNECT 隧道，双向传输和回收空闲连接 |
-| [src/Icon.cs](../src/Icon.cs) · [src/app.manifest](../src/app.manifest) | 构建时生成应用图标、声明权限及 DPI 设置 |
-| [build.ps1](../build.ps1) | 编译正式版及测试程序 |
-| [tests](../tests/) | 离线集成测试与联网下载校验 |
+| [App.cs](../src/App.cs) | WPF 入口、配置、模式切换、连接测试、流量显示 |
+| [RulesUI.cs](../src/RulesUI.cs) | 编辑与保存放行列表、添加常用域名和最近拦截项 |
+| [Main.xaml](../src/Main.xaml) · [Rules.xaml](../src/Rules.xaml) · [Help.xaml](../src/Help.xaml) | 主界面、放行列表和使用说明 |
+| [NetworkInfo.cs](../src/NetworkInfo.cs) | 识别网卡、判断子网、检测上游代理 |
+| [AccessPolicy.cs](../src/AccessPolicy.cs) | 解析、规范化和匹配目标域名及 IP |
+| [Relay.cs](../src/Relay.cs) | 绑定来源、检查目标、转发 HTTP 与 CONNECT、清理连接 |
+| [Icon.cs](../src/Icon.cs) · [app.manifest](../src/app.manifest) | 生成应用图标、声明版本和运行权限 |
+| [build.ps1](../build.ps1) · [tests](../tests/) | 构建脚本和测试工具 |
 
-新增更新域名时，请同时检查目标匹配的边界、拒绝相似后缀的测试、桌面连接测试和[网络边界说明](usage.md#网络边界)。
+修改转发策略时，请同步更新边界测试及[使用说明](usage.md)。

@@ -1,52 +1,47 @@
-# PadRelay · 一加平板更新代理
+# LanRelay · 局域网代理共享
 
-让一加平板 2 Pro 的 macOS 安装器通过 Windows 电脑上的 HTTP 代理检查更新、下载文件。电脑可以通过网线或 Wi-Fi 连接路由器，平板继续使用原来的 Wi-Fi。两台设备需要在同一 IPv4 子网内，且能互相访问。
+让手机、平板或另一台电脑通过 Windows 电脑上的 HTTP 代理访问网页。电脑可以插网线，也可以用 Wi-Fi，只要两台设备在同一个 IPv4 子网内且允许互访。
 
-PadRelay 是独立的社区工具。它只转发网络请求，系统安装和更新由 [onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) 的平板端安装器完成。
+**[下载 LanRelay.exe · v1.1.0](https://github.com/MrJack351/LanRelay/releases/download/v1.1.0/LanRelay.exe)** · [版本与校验值](https://github.com/MrJack351/LanRelay/releases/tag/v1.1.0) · [使用说明与排错](docs/usage.md) · [开发与测试](docs/development.md)
 
-[快速开始](#快速开始) · [使用说明与排错](docs/usage.md) · [开发与测试](docs/development.md) · [发布检查](docs/releasing.md)
+Windows 10 / 11 · .NET Framework 4.8 · 单文件运行 · 无需安装
 
 <p align="center">
-  <img src="docs/padrelay.png" width="580" alt="PadRelay 主窗口，显示平板要填写的示例地址、流量统计、共享网卡和端口">
+  <img src="docs/lanrelay.png" width="580" alt="LanRelay 主窗口，可查看共享地址、放行方式、连接设备和传输速度">
 </p>
 
-> 图中地址是示例。更新时请以你电脑上蓝色区域显示的地址为准。
+## 三步连接手机
 
-## 快速开始
+1. **电脑准备代理**。开启 Clash 等软件的系统代理，运行 `LanRelay.exe`。默认尝试自动共享。若未识别系统代理，停止共享后手动填写无认证的 HTTP 或混合端口。
+2. **手机设置 Wi-Fi**。编辑当前连接的 Wi-Fi，选择「手动」配置代理。假设电脑窗口显示 `192.168.1.100:18080`，手机的「服务器」或「主机名」填 `192.168.1.100`，「端口」填 `18080`。使用窗口上的实际数值。
+3. **打开浏览器验证**。打开希望访问的网站，查看电脑上的设备地址和流量。使用期间保持电脑开机、上游代理和 LanRelay 运行。结束时先把手机 Wi-Fi 代理恢复到原设置，再停止共享。
 
-### 获取程序
+## 选择放行方式
 
-已经有 `PadRelay.exe` 时可以直接运行，桌面上的中文文件名也可以使用。运行环境为 Windows 10 或 11、.NET Framework 4.8。使用无须登录验证的 HTTP 代理或兼容 HTTP 的混合端口。
+| 模式 | 用途 |
+| --- | --- |
+| **全部放行**（首次默认） | 支持的代理请求直接交给电脑上的代理软件。由上游规则决定直连、代理或拦截 |
+| **指定放行** | 只转发列表中的域名、子域名和精确 IP。可以粘贴网址，或快捷添加 Google 常用域名及最近拦截项 |
 
-从源码构建时，在 64 位 Windows 的项目根目录打开 PowerShell，执行以下命令。构建使用系统自带的 .NET Framework 编译器，无需安装 Visual Studio、.NET SDK 或 Python。
+共享时可以直接切换。收紧规则后，不再符合条件的连接会断开。程序记住放行方式与规则。
+
+<p align="center">
+  <img src="docs/rules.png" width="460" alt="指定放行窗口，可添加 Google 常用域名和最近拦截项">
+</p>
+
+> **只在可信网络上共享。** 每次允许一台同子网设备，可指定设备 IP。来源 IP 不能验证用户身份。「全部放行」会放行该设备向上游提交的所有受支持目标，包括上游能访问的内部站点。
+
+LanRelay 支持 HTTP 代理的 CONNECT 隧道和常见明文 HTTP 请求，不提供系统级 VPN。忽略 Wi-Fi 代理的应用、UDP 流量和分块上传不在支持范围内。详见[支持范围](docs/usage.md#支持范围与隐私)。
+
+## 升级与构建
+
+从 v1.0.0 升级时，先关闭旧程序，避免占用同一共享端口。新版取消了旧版的更新站点限制。若需要限定访问范围，请使用「指定放行」。[查看旧版 v1.0.0](https://github.com/MrJack351/LanRelay/releases/tag/v1.0.0)
+
+在 64 位 Windows 的项目根目录用 PowerShell 执行以下命令即可从源码构建。
 
 ```powershell
 .\build.ps1
-.\build\PadRelay.exe
+.\build\LanRelay.exe
 ```
 
-### 连接平板
-
-1. **电脑开启共享**。打开 Clash 等代理软件并启用系统代理。启动 PadRelay，确认显示「共享中」。可以点击「测试连接」检查电脑到 GitHub 和 Apple 的 HTTPS 连接。
-2. **平板填写地址**。在平板启动菜单选择「安装与更新」→「检查新版本」。在 Wi-Fi 页面选择网络，将蓝色区域中的完整 `IP:端口` 填入「HTTP 代理（可选）」。例如 `192.168.1.100:18080`，不用加 `http://`。
-3. **确认流量**。开始下载后，电脑上应出现平板 IP，累计下载量会增加。已在下载时可以选择「更换网络或代理」。
-4. **完成更新**。如需先更新安装环境，重启后再次进入「安装与更新」，选择目标版本的「更新」。期间请保持电脑开机、代理软件和 PadRelay 运行。完成后关闭窗口即可停止共享。
-
-> **保留原有数据时请选择「更新」。**「全新安装」会清空用户数据，「重装 macOS」会清空 macOS 上的文件。具体版本的步骤请核对[上游安装说明](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/INSTALL.md)。
-
-## 两个地址怎么填
-
-| 位置 | 示例值 | 用途 |
-| --- | --- | --- |
-| 电脑代理 | `127.0.0.1:7890` | Windows 上代理软件提供的 HTTP 或混合端口，程序默认自动读取 |
-| 平板端 HTTP 代理 | `192.168.1.100:18080` | 电脑局域网 IPv4 地址加共享端口，填写到平板安装器 |
-| 指定平板 IP | 可留空 | 留空时锁定首台发出有效更新请求的设备。也可填写平板自己的局域网 IPv4 地址 |
-
-## 共享范围与隐私
-
-- 首次运行默认自动开启共享。只在受信任的局域网使用。最小化后继续运行，关闭窗口即停止。
-- 只监听选定网卡，按来源 IP 限制一台同子网设备。本机可自测。IP 绑定不能验证设备身份。
-- 仅接受指定 GitHub 和 Apple 域名的 HTTPS `CONNECT` 请求，目标端口为 443。程序不解密 TLS 内容，也无法限定下载路径。精确规则见[使用说明](docs/usage.md#网络边界)。
-- 程序不修改路由器、系统代理、防火墙或开机启动项。配置仅保存在当前 Windows 用户的本地目录。
-
-遇到连接问题时先看[排错表](docs/usage.md#排查问题)，也可参考[项目的代理说明](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/FAQ.md#平板连不上-github-或下载很慢怎么办)。
+[构建与测试详情](docs/development.md) · [发布检查](docs/releasing.md)

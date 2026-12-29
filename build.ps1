@@ -17,10 +17,11 @@ try {
     $resources = @(
         '/resource:src\Main.xaml,Main.xaml',
         '/resource:src\Help.xaml,Help.xaml',
+        '/resource:src\Rules.xaml,Rules.xaml',
         '/win32manifest:src\app.manifest',
         '/win32icon:build\App.ico'
     )
-    $files = @('src\App.cs', 'src\NetworkInfo.cs', 'src\Relay.cs')
+    $files = @('src\App.cs', 'src\RulesUI.cs', 'src\NetworkInfo.cs', 'src\Relay.cs', 'src\AccessPolicy.cs')
 
     # Reuse the generated icon when compiling the second target immediately after the first.
     $icon = Get-Item -LiteralPath '.\build\App.ico' -ErrorAction SilentlyContinue
@@ -35,10 +36,10 @@ try {
     if ($Test) {
         & $csc @compiler @references @resources /define:PREVIEW /target:exe /out:build\Preview.exe @files
         if ($LASTEXITCODE -ne 0) { throw 'Preview failed to build.' }
-        & $csc @compiler /target:exe /out:build\ServerTest.exe src\NetworkInfo.cs src\Relay.cs tests\ServerTest.cs
+        & $csc @compiler /target:exe /out:build\ServerTest.exe src\NetworkInfo.cs src\Relay.cs src\AccessPolicy.cs tests\ServerTest.cs
         if ($LASTEXITCODE -ne 0) { throw 'Test server failed to build.' }
     } else {
-        & $csc @compiler @references @resources /target:winexe /out:build\PadRelay.exe @files
+        & $csc @compiler @references @resources /target:winexe /out:build\LanRelay.exe @files
         if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
     }
 } finally {

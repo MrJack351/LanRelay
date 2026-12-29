@@ -17,14 +17,14 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using System.Windows.Media.Imaging;
 
-[assembly: AssemblyTitle("一加平板更新代理")]
-[assembly: AssemblyProduct("平板更新代理")]
-[assembly: AssemblyDescription("一加平板 2 Pro 更新用局域网 HTTP 代理")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyTitle("LanRelay 局域网代理共享")]
+[assembly: AssemblyProduct("LanRelay")]
+[assembly: AssemblyDescription("供同一局域网设备使用的 HTTP 代理转发工具")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
-namespace PadRelay
+namespace LanRelay
 {
-    sealed class AppUI
+    sealed partial class AppUI
     {
         readonly Window w;
         readonly TextBox port, upstream, ip;
@@ -35,7 +35,7 @@ namespace PadRelay
         readonly DispatcherTimer tick = new DispatcherTimer();
         readonly Stopwatch watch = Stopwatch.StartNew();
         readonly string settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                                  "OnePlusPadRelay", "options.txt");
+                                                  "LanRelay", "options.txt");
         Relay relay;
         bool starting, testing, closing;
         volatile bool addressChanged;
@@ -85,6 +85,7 @@ namespace PadRelay
             autoStart = Get<CheckBox>("AutoStart");
             autoProxy = Get<CheckBox>("AutoProxy");
             LoadSettings();
+            SetupModes();
             Reload();
             toggle.Click += delegate
             {
@@ -112,7 +113,7 @@ namespace PadRelay
             port.TextChanged += delegate { UpdateAddress(); };
             copy.Click += delegate
             {
-                try { Clipboard.SetText(Endpoint); Note("已复制 " + Endpoint + "。请在平板上填写相同地址。", false, 4); }
+                try { Clipboard.SetText(Endpoint); Note("已复制 " + Endpoint + "。请在设备上填写相同地址。", false, 4); }
                 catch { Note("剪贴板正忙，请直接输入上方的地址。", true, 4); }
             };
             tick.Interval = TimeSpan.FromMilliseconds(950);
@@ -130,7 +131,8 @@ namespace PadRelay
             w.Loaded += delegate
             {
                 tick.Start();
-                if (autoStart.IsChecked == true) Start();
+                if (invalidRules) Display(ModeSummary(), true);
+                else if (autoStart.IsChecked == true) Start();
             };
         }
 
@@ -206,7 +208,7 @@ namespace PadRelay
             UpdateControls();
             if (Selected == null) Display("未找到局域网 IPv4 地址。请连接 Wi-Fi 或网线后重新检测。", true);
             else if (upstream.Text == "") Display("未检测到系统代理。请打开代理软件，或取消勾选后填写 HTTP 代理。", true);
-            else Display("局域网与电脑代理已就绪。开启共享后，平板即可使用上方地址。", false);
+            else Display("局域网与电脑代理已就绪。开启共享后，设备即可使用上方地址。", false);
         }
 
         void UpdateAddress()
@@ -218,7 +220,7 @@ namespace PadRelay
         bool ConfirmStop()
         {
             if (relay == null || relay.Active == 0) return true;
-            return MessageBox.Show(w, "平板仍有连接，停止共享会中断当前传输。确定停止吗？", "停止共享",
+            return MessageBox.Show(w, "设备仍有连接，停止共享会中断当前传输。确定停止吗？", "停止共享",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
         }
 
@@ -279,10 +281,11 @@ namespace PadRelay
         async void Start()
         {
             if (closing || starting || relay != null) return;
+            if (invalidRules) { Display(ModeSummary(), true); return; }
             int p, proxyPort;
             string host;
             LanOption option = Selected;
-            if (option == null) { Display("请先连接与平板相同的局域网，再点「重新检测」。", true); return; }
+            if (option == null) { Display("请先连接与设备相同的局域网，再点「重新检测」。", true); return; }
             if (!Int32.TryParse(port.Text, out p) || p < 1024 || p > 65535)
             { Display("共享端口请填 1024 到 65535 之间的数字。", true); return; }
             port.Text = p.ToString();
@@ -295,7 +298,7 @@ namespace PadRelay
             IPAddress peer;
             if (pin != "" && (!IPAddress.TryParse(pin, out peer) || peer.ToString() != pin ||
                  IPAddress.IsLoopback(peer) || !option.IsLocalPeer(peer) || peer.Equals(option.Address)))
-            { Display("请填写与电脑同网段的平板 IPv4 地址，或留空自动绑定。", true); return; }
+            { Display("请填写与电脑同网段的设备 IPv4 地址，或留空自动绑定。", true); return; }
             starting = true;
             UpdateControls();
             testNote = null;
@@ -305,7 +308,11 @@ namespace PadRelay
                 if (!await CanConnect(host, proxyPort))
                 { Display("电脑代理连接失败，请检查 Clash 是否已运行、端口是否正确。", true); return; }
                 if (closing) return;
-                relay = new Relay(option, p, host, proxyPort, pin);
+#if PREVIEW
+                relay = new Relay(option, 0, host, proxyPort, pin, true, currentPolicy);
+#else
+                relay = new Relay(option, p, host, proxyPort, pin, false, currentPolicy);
+#endif
                 SaveSettings();
                 previous = 0;
                 lastTick = watch.ElapsedMilliseconds;
@@ -379,8 +386,8 @@ namespace PadRelay
             else if (relay.Active > 0)
                 Display("正在转发 " + relay.Active + " 路连接，最近访问 " + relay.LastHost, false);
             else if (relay.Bytes > 0)
-                Display("暂无传输。若平板重启后仍需更新，请保持共享开启。", false);
-            else Display("仅允许同网段的一台设备访问 GitHub 和 Apple 更新站点。", false);
+                Display("暂无传输。切换设备时，可停止共享后重新开启。", false);
+            else Display(ModeSummary(), false);
         }
 
         // Verify real TLS through the local listener, without using a system proxy twice.
@@ -395,7 +402,8 @@ namespace PadRelay
                         var uri = new Uri("http://" + proxy);
                         await c.ConnectAsync(uri.Host, uri.Port).ConfigureAwait(false);
                         var stream = c.GetStream();
-                        var bytes = Encoding.ASCII.GetBytes("CONNECT " + name + ":443 HTTP/1.1\r\nHost: " + name + ":443\r\n\r\n");
+                        string dest = name.Contains(":") ? "[" + name + "]" : name;
+                        var bytes = Encoding.ASCII.GetBytes("CONNECT " + dest + ":443 HTTP/1.1\r\nHost: " + dest + ":443\r\n\r\n");
                         await stream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
                         string header = "";
                         byte[] one = new byte[1];
@@ -422,14 +430,27 @@ namespace PadRelay
             if (current == null || testing) return;
             testing = true;
             UpdateControls();
-            Note("正在通过共享地址验证 GitHub 与 Apple 的 HTTPS 连接…", false, 14);
-            var result = await Task.WhenAll(CheckHost(Endpoint,"api.github.com"), CheckHost(Endpoint,"github.com"),
-                CheckHost(Endpoint,"release-assets.githubusercontent.com"), CheckHost(Endpoint,"updates.cdn-apple.com"),
-                CheckHost(Endpoint,"wkms-public.apple.com"), CheckHost(Endpoint,"fcs-keys-pub-prod.cdn-apple.com"));
+            AccessPolicy original = currentPolicy;
+#if PREVIEW
+            string endpoint = "127.0.0.1:" + current.Port;
+#else
+            string endpoint = Endpoint;
+#endif
+            Note("正在通过共享代理验证 HTTPS 连接…", false, 14);
+            string[] sites = original.Mode == AccessMode.All
+                ? new[] { "www.google.com", "github.com" }
+                : original.RulesText.Split(new[]{'\r', '\n'}, StringSplitOptions.RemoveEmptyEntries);
+            string first = sites[0];
+            Task<bool> a = CheckHost(endpoint, first);
+            Task<bool> b = sites.Length >= 2 ? CheckHost(endpoint, sites[1]) : Task.FromResult(true);
+            await Task.WhenAll(a, b);
             if (closing || relay != current) return;
-            bool git = result[0] && result[1] && result[2], apple = result[3] && result[4] && result[5];
-            Note("本机测试    GitHub " + (git ? "通过" : "异常") + "    ·    Apple " + (apple ? "通过" : "异常") +
-                (git && apple ? "    ·    请在平板端确认 Wi-Fi 可达。" : "    ·    请检查代理节点、规则或网络。"), !(git && apple), 30);
+            if (original == currentPolicy)
+            {
+                string result = first + (a.Result ? " 通过" : " 未通过");
+                if (sites.Length >= 2) result += "    ·    " + sites[1] + (b.Result ? " 通过" : " 未通过");
+                Note("本机 HTTPS 测试    " + result, !(a.Result && b.Result), 20);
+            }
             testing = false;
             UpdateControls();
         }
@@ -440,13 +461,13 @@ namespace PadRelay
 #if PREVIEW
             if (args.Length > 0) { Preview(args); return; }
 #endif
-            using (var singleton = new Mutex(false, @"Local\OnePlusPadRelay_8a417"))
+            using (var singleton = new Mutex(false, @"Local\LanRelay_8a417"))
             {
                 bool first;
                 try { first = singleton.WaitOne(0); } catch (AbandonedMutexException) { first = true; }
                 if (!first)
                 {
-                    MessageBox.Show("程序已在运行，请从任务栏打开原窗口。", "一加平板更新代理");
+                    MessageBox.Show("程序已在运行，请从任务栏打开原窗口。", "LanRelay 局域网代理共享");
                     return;
                 }
                 try
@@ -455,7 +476,7 @@ namespace PadRelay
                     var ui = new AppUI();
                     app.Run(ui.w);
                 }
-                catch (Exception ex) { MessageBox.Show("启动失败。" + ex.GetBaseException().Message, "一加平板更新代理"); }
+                catch (Exception ex) { MessageBox.Show("启动失败。" + ex.GetBaseException().Message, "LanRelay 局域网代理共享"); }
                 finally { singleton.ReleaseMutex(); }
             }
         }
@@ -471,14 +492,37 @@ namespace PadRelay
                     for (int i=0; i<60 && ui.starting; i++) await Task.Delay(100);
                     if (ui.relay == null) throw new Exception(ui.info.Text);
                     await Task.Delay(300);
+                    var sample = new LanOption { Name = "Wi-Fi", Address = IPAddress.Parse("192.168.1.100"),
+                        Mask = IPAddress.Parse("255.255.255.0") };
+                    ui.lan.ItemsSource = new[]{sample};
+                    ui.lan.SelectedItem = sample;
+                    ui.upstream.Text = "127.0.0.1:7890";
+                    await Task.Delay(120);
                     Capture(ui.w, args[0]);
                     ui.RunTests();
                     for (int i=0; i<160 && ui.testing; i++) await Task.Delay(100);
                     Console.WriteLine(ui.info.Text);
                     if (ui.testBad || ui.testing) Environment.ExitCode = 2;
+                    var dialog = ui.RulesWindow();
+                    dialog.WindowStartupLocation = WindowStartupLocation.Manual;
+                    dialog.ShowInTaskbar = false; dialog.ShowActivated = false; dialog.Left = -5000;
+                    dialog.Show();
+                    ((Button)dialog.FindName("Google")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Task.Delay(120);
+                    if (args.Length > 3) Capture(dialog, args[3]);
+                    ((Button)dialog.FindName("Apply")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (ui.currentPolicy.Mode != AccessMode.Custom || !ui.currentPolicy.Allows("www.google.com",443,true)
+                        || ui.currentPolicy.Allows("apple.com",443,true)) throw new Exception("Custom mode failed");
+                    ui.Get<Button>("AllowAll").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (ui.currentPolicy.Mode != AccessMode.All) throw new Exception("All mode failed");
+                    ui.Get<Button>("Custom").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (ui.currentPolicy.Mode != AccessMode.Custom) throw new Exception("Custom mode recall failed");
+                    Console.WriteLine("GUI shortcut and rule editing tests passed");
+                    ui.Get<Button>("AllowAll").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     ui.Stop("共享已停止。可以调整网卡、端口和代理设置。", false);
                     await Task.Delay(150);
                     Capture(ui.w, args[1]);
+                    ui.savedLan = ""; ui.lan.SelectedItem = null; ui.Reload();
                     ui.Start();
                     for (int i=0; i<60 && ui.starting; i++) await Task.Delay(100);
                     if (ui.relay == null) throw new Exception("Restart failed: "+ui.info.Text);
@@ -493,7 +537,8 @@ namespace PadRelay
                     ui.ip.Clear();
                     Console.WriteLine("Restart, invalid port and off-subnet IP tests passed");
                     var help = Load("Help.xaml");
-                    GetHelpText(help, ui.Endpoint);
+                    GetHelpText(help, "192.168.1.100:18080");
+                    help.WindowStartupLocation=WindowStartupLocation.Manual;
                     help.ShowInTaskbar = false; help.ShowActivated = false; help.Left = -5000;
                     help.Show();
                     await Task.Delay(150);
