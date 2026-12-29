@@ -10,23 +10,53 @@ using System.Threading.Tasks;
 
 namespace LanRelay
 {
-    // HTTP CONNECT and one plain HTTP request per connection. No TLS interception.
+    public sealed class DeviceInfo
+    {
+        public string IP { get; set; }
+        public int Active { get; set; }
+        public long Downloaded { get; set; }
+        public long Uploaded { get; set; }
+        public DateTime LastSeen { get; set; }
+        internal DeviceInfo Copy() { return (DeviceInfo)MemberwiseClone(); }
+    }
+
+    public sealed class RelayEvent
+    {
+        public DateTime Time { get; set; }
+        public string IP { get; set; }
+        public string Host { get; set; }
+        public string Protocol { get; set; }
+        public string Result { get; set; }
+        public int Port { get; set; }
+        internal RelayEvent Copy() { return (RelayEvent)MemberwiseClone(); }
+    }
+
+    // Both protocols go through the supplied HTTP proxy. Destination DNS and
+    // routing stay upstream. No TLS interception or direct destination sockets.
     public sealed class Relay : IDisposable
     {
+        const int EventLimit = 300, DeviceLimit = 512, MaxLinks = 256;
         readonly TcpListener listener;
         readonly LanOption lan;
         readonly string upstream;
         readonly int upstreamPort;
+        readonly bool multi, loopbackOnly;
+        readonly byte[] credentials;
         readonly object sync = new object();
         readonly HashSet<Link> links = new HashSet<Link>();
+        readonly HashSet<string> blocked = new HashSet<string>();
+        readonly Dictionary<string, AccessPolicy> overrides = new Dictionary<string, AccessPolicy>();
+        readonly Dictionary<string, DeviceInfo> devices = new Dictionary<string, DeviceInfo>();
+        readonly Queue<RelayEvent> events = new Queue<RelayEvent>();
         readonly Timer sweep;
         volatile bool stopped;
-        long bytes;
+        long bytes, uploaded;
         int active;
         volatile string peer, notice, lastHost, blockedHost;
         volatile AccessPolicy policy;
         volatile bool failed;
         public long Bytes { get { return Interlocked.Read(ref bytes); } }
+        public long Uploaded { get { return Interlocked.Read(ref uploaded); } }
         public int Active { get { return Volatile.Read(ref active); } }
         public string Peer { get { return peer; } }
         public string Notice { get { return notice; } }
@@ -38,27 +68,61 @@ namespace LanRelay
         {
             internal readonly TcpClient Client;
             internal readonly TcpClient Remote = new TcpClient(AddressFamily.InterNetwork);
+            internal readonly string IP;
+            internal readonly bool Local;
+            internal DeviceInfo Device;
             internal volatile int Last = Environment.TickCount;
-            internal volatile bool Streaming;
-            internal string Host;
+            internal volatile bool Streaming, Revoked;
+            internal string Host, Protocol;
             internal int Port;
-            internal bool Tunnel;
-            internal Link(TcpClient client) { Client = client; }
-            public void Dispose() { Client.Close(); Remote.Close(); }
+            internal bool Tunnel, Counted;
+            int closed;
+            internal Link(TcpClient client, IPAddress ip, bool local)
+            {
+                Client = client;
+                IP = ip.ToString();
+                Local = local;
+            }
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref closed, 1) != 0) return;
+                Client.Close();
+                Remote.Close();
+            }
         }
 
         public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
         public Relay(LanOption local, int port, string host, int proxyPort, string tablet, bool loopbackOnly = false,
-                     AccessPolicy policy = null)
+                     AccessPolicy policy = null, bool multi = false, string username = "", string password = "",
+                     Dictionary<string, AccessPolicy> devicePolicies = null, IEnumerable<string> blockedIPs = null)
         {
+            if (local == null) throw new ArgumentNullException("local");
+            if (String.IsNullOrWhiteSpace(host) || proxyPort < 1 || proxyPort > 65535)
+                throw new ArgumentException("请设置可用的上游 HTTP 代理。");
             lan = local;
             upstream = host;
             upstreamPort = proxyPort;
-            peer = tablet;
+            this.loopbackOnly = loopbackOnly;
+            this.multi = multi;
+            peer = multi || String.IsNullOrEmpty(tablet) ? "" : DeviceAddress(tablet);
             this.policy = policy ?? AccessPolicy.Create(AccessMode.All, "");
+            if (!String.IsNullOrEmpty(username) || !String.IsNullOrEmpty(password))
+            {
+                if (String.IsNullOrEmpty(username) || String.IsNullOrEmpty(password) ||
+                    username.Contains(":") || Regex.IsMatch(username + password, @"[\x00-\x1f\x7f]") ||
+                    Encoding.UTF8.GetByteCount(username) > 255 || Encoding.UTF8.GetByteCount(password) > 255)
+                    throw new ArgumentException("账号和密码须同时填写，各不超过 255 个 UTF-8 字节，账号不能包含冒号。");
+                credentials = Encoding.UTF8.GetBytes(username + ":" + password);
+            }
+            // Copy initial state before exposing even the first socket.
+            if (devicePolicies != null)
+                foreach (var rule in devicePolicies)
+                    if (rule.Value != null) overrides[DeviceAddress(rule.Key)] = rule.Value;
+            if (blockedIPs != null)
+                foreach (string ip in blockedIPs) blocked.Add(DeviceAddress(ip));
             listener = new TcpListener(loopbackOnly ? IPAddress.Loopback : lan.Address, port);
             listener.ExclusiveAddressUse = true;
-            listener.Start(72);
+            listener.Start(128);
             sweep = new Timer(CleanIdle, null, 5000, 5000);
             AcceptClients();
         }
@@ -66,21 +130,29 @@ namespace LanRelay
         void CleanIdle(object ignored)
         {
             int now = Environment.TickCount;
+            var expired = new List<Link>();
             lock (sync)
-            {
                 foreach (Link link in links)
-                    if (unchecked((uint)(now - link.Last)) > (link.Streaming ? 180000U : 15000U))
-                        link.Dispose();
-            }
+                    // Last may advance after the timer sampled now. A negative
+                    // delta means fresh traffic, even across TickCount rollover.
+                    if (unchecked(now - link.Last) > (link.Streaming ? 180000 : 15000))
+                        expired.Add(link);
+            foreach (var link in expired) link.Dispose();
         }
 
         public void Dispose()
         {
-            if (stopped) return;
-            stopped = true;
+            List<Link> close;
+            lock (sync)
+            {
+                if (stopped) return;
+                stopped = true;
+                close = new List<Link>(links);
+                if (credentials != null) Array.Clear(credentials, 0, credentials.Length);
+            }
             sweep.Dispose();
             listener.Stop();
-            lock (sync) foreach (Link link in links) link.Dispose();
+            foreach (var link in close) link.Dispose();
         }
 
         async void AcceptClients()
@@ -90,16 +162,21 @@ namespace LanRelay
                 while (!stopped)
                 {
                     TcpClient client = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
-                    IPAddress ip = ((IPEndPoint)client.Client.RemoteEndPoint).Address;
-                    if (!lan.IsLocalPeer(ip)) { client.Close(); continue; }
+                    IPEndPoint endpoint;
+                    try { endpoint = client.Client.RemoteEndPoint as IPEndPoint; }
+                    catch (SocketException) { client.Close(); continue; }
+                    if (endpoint == null) { client.Close(); continue; }
+                    IPAddress ip = endpoint.Address;
+                    if (loopbackOnly ? !IPAddress.IsLoopback(ip) : !lan.IsLocalPeer(ip))
+                    { client.Close(); continue; }
                     Link link;
                     lock (sync)
                     {
-                        if (stopped || links.Count >= 64) { client.Close(); continue; }
-                        link = new Link(client);
+                        if (stopped || links.Count >= MaxLinks) { client.Close(); continue; }
+                        link = new Link(client, ip, !loopbackOnly && ip.Equals(lan.Address));
                         links.Add(link);
                     }
-                    Serve(link, ip);
+                    Serve(link);
                 }
             }
             catch (Exception)
@@ -108,19 +185,184 @@ namespace LanRelay
             }
         }
 
+        static string DeviceAddress(string ip)
+        {
+            IPAddress address;
+            if (!IPAddress.TryParse(ip, out address) || address.AddressFamily != AddressFamily.InterNetwork ||
+                ip != address.ToString()) throw new ArgumentException("设备地址应为 IPv4。");
+            return ip;
+        }
+
+        public DeviceInfo[] Devices()
+        {
+            lock (sync)
+            {
+                var result = new List<DeviceInfo>(devices.Count);
+                foreach (var d in devices.Values) result.Add(d.Copy());
+                result.Sort((a,b) => b.LastSeen.CompareTo(a.LastSeen));
+                return result.ToArray();
+            }
+        }
+
+        public RelayEvent[] Events()
+        {
+            lock (sync)
+            {
+                var result = new List<RelayEvent>(events.Count);
+                foreach (var entry in events) result.Add(entry.Copy());
+                return result.ToArray();
+            }
+        }
+
+        public void ClearEvents() { lock (sync) events.Clear(); }
+
+        // All mutable policy state, event metadata and device counters use sync.
+        // A device rule overrides the global policy but never the device block.
+        bool Permitted(Link link)
+        {
+            if (blocked.Contains(link.IP)) return false;
+            if (!multi && !link.Local && peer.Length != 0 && peer != link.IP) return false;
+            AccessPolicy device;
+            if (!overrides.TryGetValue(link.IP, out device)) device = policy;
+            return device.Allows(link.Host, link.Port, link.Tunnel);
+        }
+
+        List<Link> Revoke(string only)
+        {
+            var close = new List<Link>();
+            foreach (Link link in links)
+            {
+                if (link.Host == null || link.Revoked || (only != null && only != link.IP)) continue;
+                if (Permitted(link)) continue;
+                link.Revoked = true;
+                Record(link, "blocked");
+                close.Add(link);
+            }
+            return close;
+        }
+
+        public void SetDevice(string ip, bool blocked, AccessPolicy policy)
+        {
+            ip = DeviceAddress(ip);
+            List<Link> close;
+            lock (sync)
+            {
+                if (blocked) this.blocked.Add(ip); else this.blocked.Remove(ip);
+                if (policy == null) overrides.Remove(ip); else overrides[ip] = policy;
+                close = Revoke(ip);
+            }
+            foreach (var link in close) link.Dispose();
+        }
+
         public void SetPolicy(AccessPolicy next)
         {
             if (next == null) throw new ArgumentNullException("next");
-            var close = new List<Link>();
+            List<Link> close;
             lock (sync)
             {
                 policy = next;
                 notice = null;
-                foreach (var link in links)
-                    if (link.Host != null && !next.Allows(link.Host, link.Port, link.Tunnel))
-                        close.Add(link);
+                close = Revoke(null);
             }
             foreach (var link in close) link.Dispose();
+        }
+
+        // Keep only canonical destination names. No full URLs, raw errors,
+        // headers, credentials or message bodies are kept in the event queue.
+        void Record(Link link, string result)
+        {
+            if (link.Local) return;
+            lock (sync)
+            {
+                if (stopped) return;
+                var now = DateTime.Now;
+                DeviceInfo device;
+                if (!devices.TryGetValue(link.IP, out device))
+                {
+                    if (devices.Count >= DeviceLimit)
+                    {
+                        DeviceInfo oldest = null;
+                        foreach (var candidate in devices.Values)
+                            if (candidate.Active == 0 && (oldest == null || candidate.LastSeen < oldest.LastSeen))
+                                oldest = candidate;
+                        // DeviceLimit exceeds MaxLinks, so there is always an idle device.
+                        if (oldest != null) devices.Remove(oldest.IP);
+                    }
+                    devices[link.IP] = device = new DeviceInfo { IP = link.IP };
+                }
+                device.LastSeen = now;
+                link.Device = device;
+                if (events.Count == EventLimit) events.Dequeue();
+                events.Enqueue(new RelayEvent { Time = now, IP = link.IP, Host = link.Host ?? "",
+                    Protocol = link.Protocol, Port = link.Port, Result = result });
+            }
+        }
+
+        bool Admit(Link link, Request req)
+        {
+            lock (sync)
+            {
+                if (stopped) return false;
+                if (req != null)
+                {
+                    link.Host = req.Host;
+                    link.Port = req.Port;
+                    link.Tunnel = req.Tunnel;
+                    if (Permitted(link))
+                    {
+                        if (!link.Local && !multi && peer.Length == 0) peer = link.IP;
+                        return true;
+                    }
+                    if (!link.Local)
+                    {
+                        blockedHost = req.Host;
+                        notice = "已拦截 " + req.Host + "，请检查设备权限与放行规则。";
+                    }
+                }
+                link.Revoked = true;
+                Record(link, "blocked");
+                return false;
+            }
+        }
+
+        bool BeginTraffic(Link link)
+        {
+            lock (sync)
+            {
+                if (stopped || link.Revoked) return false;
+                link.Streaming = true;
+                link.Last = Environment.TickCount;
+                if (!link.Local)
+                {
+                    Record(link, "allowed");
+                    notice = null;
+                    lastHost = link.Host;
+                    link.Counted = true;
+                    link.Device.Active++;
+                    Interlocked.Increment(ref active);
+                }
+                return true;
+            }
+        }
+
+        void Count(Link link, int amount, bool download)
+        {
+            link.Last = Environment.TickCount;
+            if (link.Local) return;
+            lock (sync)
+            {
+                if (download)
+                {
+                    Interlocked.Add(ref bytes, amount);
+                    link.Device.Downloaded += amount;
+                }
+                else
+                {
+                    Interlocked.Add(ref uploaded, amount);
+                    link.Device.Uploaded += amount;
+                }
+                link.Device.LastSeen = DateTime.Now;
+            }
         }
 
         sealed class Header
@@ -131,21 +373,22 @@ namespace LanRelay
         }
 
         // Reads one bounded header while preserving any first packet of tunnel data.
-        static async Task<Header> ReadHeader(NetworkStream stream)
+        static async Task<Header> ReadHeader(NetworkStream stream, int first = -1)
         {
             byte[] buf = new byte[16384];
             int n = 0;
+            if (first >= 0) buf[n++] = (byte)first;
             while (n < buf.Length)
             {
                 int read = await stream.ReadAsync(buf, n, buf.Length - n).ConfigureAwait(false);
-                if (read == 0) return null; // the installer's empty TCP probe
+                if (read == 0) return null;
                 int from = Math.Max(0, n - 3);
                 n += read;
                 for (int i = from; i <= n - 4; ++i)
                 {
                     if (buf[i] != 13 || buf[i+1] != 10 || buf[i+2] != 13 || buf[i+3] != 10) continue;
                     int line = Array.IndexOf(buf, (byte)13, 0, i+1);
-                    return new Header { First = Encoding.ASCII.GetString(buf, 0, line), Data = buf, End = i+4, Count = n };
+                    return new Header { First = Wire.GetString(buf, 0, line), Data = buf, End = i+4, Count = n };
                 }
             }
             return null;
@@ -160,6 +403,123 @@ namespace LanRelay
         static Task Reject(NetworkStream stream, string reason)
         {
             return Send(stream, "HTTP/1.1 " + reason + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+
+        bool ValidCredentials(byte[] supplied)
+        {
+            if (supplied == null || supplied.Length != credentials.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < supplied.Length; i++) diff |= credentials[i] ^ supplied[i];
+            return diff == 0;
+        }
+
+        bool Authenticated(Header h)
+        {
+            if (credentials == null) return true;
+            string[] lines = Wire.GetString(h.Data, 0, h.End - 4).Split(new[] { "\r\n" }, StringSplitOptions.None);
+            bool found = false;
+            for (int i = 1; i < lines.Length; i++)
+            {
+                const string prefix = "Proxy-Authorization:";
+                if (!lines[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (found) return false;
+                string field = lines[i].Substring(prefix.Length).Trim(' ', '\t');
+                if (!field.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase)) return false;
+                try
+                {
+                    byte[] raw = Convert.FromBase64String(field.Substring(6));
+                    found = ValidCredentials(raw);
+                    Array.Clear(raw, 0, raw.Length);
+                    if (!found) return false;
+                }
+                catch (FormatException) { return false; }
+            }
+            return found;
+        }
+
+        static async Task<byte[]> ReadExactly(NetworkStream stream, int length)
+        {
+            byte[] data = new byte[length];
+            int count = 0;
+            while (count < length)
+            {
+                int read = await stream.ReadAsync(data, count, length - count).ConfigureAwait(false);
+                if (read == 0) throw new EndOfStreamException();
+                count += read;
+            }
+            return data;
+        }
+
+        static Task SocksReply(NetworkStream stream, byte code)
+        {
+            // The bound endpoint belongs to the HTTP proxy and is not available here.
+            return stream.WriteAsync(new byte[] { 5, code, 0, 1, 0, 0, 0, 0, 0, 0 }, 0, 10);
+        }
+
+        // RFC 1928/1929. Read exact sizes so data sent directly after a CONNECT
+        // remains available to the tunnel. Never resolve a destination locally.
+        async Task<Request> SocksRequest(Link link, NetworkStream stream)
+        {
+            int count = (await ReadExactly(stream, 1).ConfigureAwait(false))[0];
+            var methods = await ReadExactly(stream, count).ConfigureAwait(false);
+            byte method = credentials == null ? (byte)0 : (byte)2;
+            if (Array.IndexOf(methods, method) < 0)
+            {
+                Record(link, "auth");
+                await stream.WriteAsync(new byte[] { 5, 255 }, 0, 2).ConfigureAwait(false);
+                return null;
+            }
+            await stream.WriteAsync(new byte[] { 5, method }, 0, 2).ConfigureAwait(false);
+            if (method == 2)
+            {
+                var fields = await ReadExactly(stream, 2).ConfigureAwait(false);
+                bool ok = false;
+                if (fields[0] == 1 && fields[1] != 0)
+                {
+                    var user = await ReadExactly(stream, fields[1]).ConfigureAwait(false);
+                    int length = (await ReadExactly(stream, 1).ConfigureAwait(false))[0];
+                    var pass = await ReadExactly(stream, length).ConfigureAwait(false);
+                    var joined = new byte[user.Length + 1 + length];
+                    Buffer.BlockCopy(user, 0, joined, 0, user.Length);
+                    joined[user.Length] = (byte)':';
+                    Buffer.BlockCopy(pass, 0, joined, user.Length + 1, length);
+                    ok = length > 0 && Array.IndexOf(user, (byte)':') < 0 && ValidCredentials(joined);
+                    Array.Clear(joined, 0, joined.Length);
+                    Array.Clear(user, 0, user.Length);
+                    Array.Clear(pass, 0, pass.Length);
+                }
+                if (!ok) Record(link, "auth");
+                await stream.WriteAsync(new byte[] { 1, (byte)(ok ? 0 : 1) }, 0, 2).ConfigureAwait(false);
+                if (!ok) return null;
+            }
+
+            var header = await ReadExactly(stream, 4).ConfigureAwait(false);
+            byte error = 0;
+            string value = null, host;
+            if (header[0] != 5 || header[2] != 0) error = 1;
+            else if (header[1] != 1) error = 7; // no BIND or UDP ASSOCIATE
+            else if (header[3] == 1 || header[3] == 4)
+            {
+                byte[] ip = await ReadExactly(stream, header[3] == 1 ? 4 : 16).ConfigureAwait(false);
+                value = new IPAddress(ip).ToString();
+            }
+            else if (header[3] == 3)
+            {
+                int length = (await ReadExactly(stream, 1).ConfigureAwait(false))[0];
+                var bytes = await ReadExactly(stream, length).ConfigureAwait(false);
+                try { value = new UTF8Encoding(false, true).GetString(bytes); }
+                catch (DecoderFallbackException) { error = 8; }
+            }
+            else error = 8;
+
+            if (error == 0 && AccessPolicy.TryNormalizeHost(value, out host))
+            {
+                byte[] port = await ReadExactly(stream, 2).ConfigureAwait(false);
+                return new Request { Host = host, Port = (port[0] << 8) | port[1], Tunnel = true };
+            }
+            Record(link, "blocked");
+            await SocksReply(stream, error == 0 ? (byte)8 : error).ConfigureAwait(false);
+            return null;
         }
 
         sealed class Request
@@ -182,9 +542,7 @@ namespace LanRelay
             string host;
             if (match.Success)
             {
-                string value = match.Groups[1].Value;
-                if (value.StartsWith("[")) value = value.Substring(1, value.Length - 2);
-                if (!AccessPolicy.TryNormalizeHost(value, out host)) return null;
+                if (!AccessPolicy.TryNormalizeHost(match.Groups[1].Value, out host)) return null;
                 int port = Int32.Parse(match.Groups[2].Value);
                 return new Request { Host = host, Port = port, Tunnel = true };
             }
@@ -233,11 +591,15 @@ namespace LanRelay
             return req;
         }
 
-        static async Task SendBody(Link link, Request request, Header req, NetworkStream client, NetworkStream proxy)
+        async Task SendBody(Link link, Request request, Header req, NetworkStream client, NetworkStream proxy)
         {
             long left = request.Length;
             int extra = (int)Math.Min(left, req.Count - req.End);
-            if (extra > 0) await proxy.WriteAsync(req.Data, req.End, extra).ConfigureAwait(false);
+            if (extra > 0)
+            {
+                await proxy.WriteAsync(req.Data, req.End, extra).ConfigureAwait(false);
+                Count(link, extra, false);
+            }
             left -= extra;
             if (left == 0) return;
             byte[] block = new byte[65536];
@@ -246,127 +608,144 @@ namespace LanRelay
                 int read = await client.ReadAsync(block, 0, (int)Math.Min(left, block.Length)).ConfigureAwait(false);
                 if (read == 0) throw new EndOfStreamException();
                 await proxy.WriteAsync(block, 0, read).ConfigureAwait(false);
-                link.Last = Environment.TickCount;
+                Count(link, read, false);
                 left -= read;
             }
         }
 
-        async void Serve(Link link, IPAddress ip)
+        async Task Handle(Link link, NetworkStream client)
         {
-            bool counted = false, local = ip.Equals(lan.Address);
-            NetworkStream downstream = null;
-            bool committed = false;
+            var first = new byte[1];
+            if (await client.ReadAsync(first, 0, 1).ConfigureAwait(false) == 0 || stopped) return;
+            bool socks = first[0] == 5;
+            Header request = null;
+            Request target;
+            if (socks)
+            {
+                link.Protocol = "SOCKS5";
+                target = await SocksRequest(link, client).ConfigureAwait(false);
+                if (target == null) return;
+            }
+            else
+            {
+                request = await ReadHeader(client, first[0]).ConfigureAwait(false);
+                if (request == null) return;
+                link.Protocol = request.First.StartsWith("CONNECT ", StringComparison.Ordinal) ? "HTTPS" : "HTTP";
+                if (!Authenticated(request))
+                {
+                    Record(link, "auth");
+                    await Send(client, "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+                        "Proxy-Authenticate: Basic realm=\"LanRelay\", charset=\"UTF-8\"\r\n" +
+                        "Connection: close\r\nContent-Length: 0\r\n\r\n").ConfigureAwait(false);
+                    return;
+                }
+                target = Parse(request);
+                // The initial buffer may outlive the handshake during a long
+                // tunnel. Erase the headers but retain any pipelined payload.
+                Array.Clear(request.Data, 0, request.End);
+            }
+
+            if (!Admit(link, target))
+            {
+                if (socks) await SocksReply(client, 2).ConfigureAwait(false);
+                else await Reject(client, "403 Forbidden").ConfigureAwait(false);
+                return;
+            }
+            await link.Remote.ConnectAsync(upstream, upstreamPort).ConfigureAwait(false);
+            if (stopped || link.Revoked) return;
+            link.Remote.NoDelay = true;
+            var remote = link.Remote.GetStream();
+
+            if (target.Tunnel)
+            {
+                string authority = Authority(target.Host, target.Port);
+                await Send(remote, "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n")
+                    .ConfigureAwait(false);
+                Header response = await ReadHeader(remote).ConfigureAwait(false);
+                if (response == null || !Regex.IsMatch(response.First, @"\AHTTP/1\.[01] 2[0-9]{2}(?: |$)"))
+                    throw new IOException("Upstream CONNECT rejected.");
+
+                if (!BeginTraffic(link)) return;
+                if (socks) await SocksReply(client, 0).ConfigureAwait(false);
+                else await Send(client, "HTTP/1.1 200 Connection Established\r\n\r\n").ConfigureAwait(false);
+
+                int downstream = response.Count - response.End;
+                if (downstream > 0)
+                {
+                    await client.WriteAsync(response.Data, response.End, downstream).ConfigureAwait(false);
+                    Count(link, downstream, true);
+                }
+                if (request != null && request.Count > request.End)
+                {
+                    int upstreamBytes = request.Count - request.End;
+                    await remote.WriteAsync(request.Data, request.End, upstreamBytes).ConfigureAwait(false);
+                    Count(link, upstreamBytes, false);
+                }
+            }
+            else
+            {
+                var header = Wire.GetBytes(target.Outgoing);
+                await remote.WriteAsync(header, 0, header.Length).ConfigureAwait(false);
+                if (!BeginTraffic(link)) return;
+                Count(link, header.Length, false);
+                if (target.Expect && target.Length != 0)
+                    await Send(client, "HTTP/1.1 100 Continue\r\n\r\n").ConfigureAwait(false);
+            }
+
+            Task download = Pump(link, remote, client, true);
+            Task upload = target.Tunnel ? Pump(link, client, remote, false)
+                : SendBody(link, target, request, client, remote);
+            Task done = await Task.WhenAny(upload, download).ConfigureAwait(false);
+            if (target.Tunnel || done == download || upload.IsFaulted || upload.IsCanceled) link.Dispose();
+            await Task.WhenAll(download, upload).ConfigureAwait(false);
+        }
+
+        async void Serve(Link link)
+        {
             try
             {
                 link.Client.NoDelay = true;
-                downstream = link.Client.GetStream();
-                Header req = await ReadHeader(downstream).ConfigureAwait(false);
-                if (req == null || stopped) return;
-                Request target = Parse(req);
-                bool allowed = false;
-                string source = ip.ToString();
-                lock (sync)
+                NetworkStream client = link.Client.GetStream();
+                bool error = false;
+                try { await Handle(link, client).ConfigureAwait(false); }
+                catch (Exception) { error = true; }
+
+                // Never inject HTTP error bytes into a channel that switched
+                // protocols or was explicitly revoked by the user.
+                if (error && !stopped && !link.Revoked && !link.Streaming && link.Host != null)
                 {
-                    if (!local && !String.IsNullOrEmpty(peer) && peer != source)
-                        notice = "另一台设备已绑定。需要切换设备时，请停止后重新共享。";
-                    else if (target != null && policy.Allows(target.Host, target.Port, target.Tunnel))
-                    {
-                        if (!local && String.IsNullOrEmpty(peer)) peer = source;
-                        link.Host = target.Host;
-                        link.Port = target.Port;
-                        link.Tunnel = target.Tunnel;
-                        allowed = true;
-                    }
-                    else if (target != null)
-                    {
-                        blockedHost = target.Host;
-                        notice = "已拦截 " + target.Host + "，可点「指定放行」添加。";
-                    }
-                }
-                if (!allowed)
-                {
-                    await Reject(downstream, "403 Forbidden").ConfigureAwait(false);
-                    return;
-                }
-                string host = target.Host;
-                await link.Remote.ConnectAsync(upstream, upstreamPort).ConfigureAwait(false);
-                link.Remote.NoDelay = true;
-                NetworkStream remote = link.Remote.GetStream();
-                if (target.Tunnel)
-                {
-                    string destination = Authority(host, target.Port);
-                    await Send(remote, "CONNECT " + destination + " HTTP/1.1\r\nHost: " + destination + "\r\n\r\n").ConfigureAwait(false);
-                    Header response = await ReadHeader(remote).ConfigureAwait(false);
-                    if (response == null || !Regex.IsMatch(response.First, @"\AHTTP/1\.[01] 200(?: |$)"))
-                    {
-                        if (!local) notice = "电脑代理未能连接 " + host + "，请检查节点或规则。";
-                        await Reject(downstream, "502 Bad Gateway").ConfigureAwait(false);
-                        return;
-                    }
-                    committed = true;
-                    await Send(downstream, "HTTP/1.1 200 Connection Established\r\n\r\n").ConfigureAwait(false);
-                    if (response.Count > response.End)
-                        await downstream.WriteAsync(response.Data, response.End, response.Count-response.End).ConfigureAwait(false);
-                    if (req.Count > req.End)
-                        await remote.WriteAsync(req.Data, req.End, req.Count-req.End).ConfigureAwait(false);
-                }
-                else
-                {
-                    byte[] header = Wire.GetBytes(target.Outgoing);
-                    await remote.WriteAsync(header, 0, header.Length).ConfigureAwait(false);
-                    if (target.Expect && target.Length != 0)
-                        await Send(downstream, "HTTP/1.1 100 Continue\r\n\r\n").ConfigureAwait(false);
-                    committed = true;
-                }
-                link.Last = Environment.TickCount;
-                link.Streaming = true;
-                if (!local)
-                {
-                    notice = null;
-                    lastHost = host;
-                    counted = true;
-                    Interlocked.Increment(ref active);
-                }
-                Task download = Pump(link, remote, downstream, !local);
-                Task upload = target.Tunnel ? Pump(link, downstream, remote, false)
-                    : SendBody(link, target, req, downstream, remote);
-                Task done = await Task.WhenAny(upload, download).ConfigureAwait(false);
-                if (target.Tunnel || done == download || upload.IsFaulted || upload.IsCanceled) link.Dispose();
-                await Task.WhenAll(download, upload).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                if (!committed && !stopped && downstream != null && link.Host != null)
-                {
-                    if (!local && peer == ip.ToString() && policy.Allows(link.Host, link.Port, link.Tunnel))
-                        notice = "电脑代理无响应，请检查代理软件是否在运行。";
-                    try
-                    {
-                        byte[] err = Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                        downstream.WriteTimeout = 1000;
-                        downstream.Write(err, 0, err.Length);
-                    }
-                    catch { }
+                    Record(link, "failed");
+                    if (!link.Local) notice = "上游代理未能连接目标，请检查网络与代理设置。";
+                    if (link.Protocol == "SOCKS5") await SocksReply(client, 5).ConfigureAwait(false);
+                    else await Reject(client, "502 Bad Gateway").ConfigureAwait(false);
                 }
             }
+            catch (Exception) { } // A peer may leave before its handshake completes.
             finally
             {
                 link.Dispose();
-                if (counted) Interlocked.Decrement(ref active);
-                lock (sync) links.Remove(link);
+                lock (sync)
+                {
+                    if (link.Counted)
+                    {
+                        link.Device.Active--;
+                        link.Device.LastSeen = DateTime.Now;
+                        Interlocked.Decrement(ref active);
+                    }
+                    links.Remove(link);
+                }
             }
         }
 
         async Task Pump(Link link, NetworkStream src, NetworkStream dst, bool download)
         {
             byte[] buffer = new byte[65536];
-            while (!stopped)
+            while (!stopped && !link.Revoked)
             {
                 int n = await src.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
-                if (n == 0) break;
+                if (n == 0 || stopped || link.Revoked) break;
                 await dst.WriteAsync(buffer, 0, n).ConfigureAwait(false);
-                link.Last = Environment.TickCount;
-                if (download) Interlocked.Add(ref bytes, n);
+                Count(link, n, download);
             }
         }
     }

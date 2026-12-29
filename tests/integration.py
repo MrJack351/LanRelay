@@ -1,5 +1,6 @@
-"""Offline tests. Run python integration.py <path to ServerTest.exe>."""
+"""Offline tests. Set LANRELAY_TEST_GOST=1 to include the bundled GOST hop."""
 
+import base64
 import collections
 import concurrent.futures
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ import socketserver
 import subprocess
 import sys
 import threading
+import time
 
 
 SITES = (
@@ -19,6 +21,10 @@ SITES = (
 )
 TIMEOUT = 10
 LOOPBACK = "127.0.0.1"
+PRIMARY = "127.0.0.2"
+SECONDARY = "127.0.0.3"
+CREDENTIALS = ("test-client", "fixture-only")
+DOWNLOAD = bytes(range(256)) * 512
 
 
 def check(ok, message):
@@ -26,8 +32,8 @@ def check(ok, message):
         raise AssertionError(message)
 
 
-def read_header(sock):
-    data = bytearray()
+def read_header(sock, initial=b""):
+    data = bytearray(initial)
     while b"\r\n\r\n" not in data:
         chunk = sock.recv(4096)
         check(chunk, "Connection ended before the HTTP header was complete")
@@ -61,12 +67,28 @@ class LocalEcho(socketserver.BaseRequestHandler):
         try:
             line, fields, tail = read_header(sock)
             method, target, _ = line
+            if b"proxy-authorization" in fields:
+                self.server.requests.put((b"ERROR", b"credential leak"))
+            # GOST can send the origin-form HTTP request through a CONNECT
+            # tunnel or forward an absolute-form request directly.
+            if method == b"CONNECT" and target == b"plain.test:80":
+                sock.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                line, fields, tail = read_header(sock, tail)
+                method, target, _ = line
+                if b"proxy-authorization" in fields:
+                    self.server.requests.put((b"ERROR", b"credential leak"))
+                if target.startswith(b"/"):
+                    target = b"http://plain.test" + target
             self.server.requests.put((method, target))
             if method == b"CONNECT":
                 if target == b"blocked.test:443":
                     sock.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                     return
                 sock.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n" + tail)
+                if target == b"download.example.test:443":
+                    # An asymmetric transfer catches reversed up/down counters.
+                    check(read_exact(sock, 1) == b"?", "Missing download request")
+                    sock.sendall(DOWNLOAD)
                 while True:
                     block = sock.recv(65536)
                     if not block:
@@ -91,18 +113,42 @@ def line_from(proc):
         raise AssertionError("Timed out waiting for the test server") from None
 
 
-def command(proc, action, expected=None):
+def query(proc, action):
     proc.stdin.write(action + "\n")
     proc.stdin.flush()
-    line = line_from(proc)
+    return line_from(proc)
+
+
+def command(proc, action, expected=None):
+    line = query(proc, action)
     check(line == (expected or "OK " + action), "Unexpected reply for " + action + ": " + line)
 
 
+def rows(proc, action):
+    prefix, _, data = query(proc, action).partition(" ")
+    check(prefix == action.upper(), "Missing " + action + " snapshot")
+    return [row.split(",") for row in data.split(";") if row]
+
+
+def stats(proc):
+    prefix, *values = query(proc, "stats").split()
+    check(prefix == "STATS" and len(values) == 3, "Invalid relay totals")
+    return tuple(map(int, values))
+
+
+def wait_for(condition, message):
+    deadline = time.monotonic() + TIMEOUT
+    while not condition():
+        check(time.monotonic() < deadline, message)
+        time.sleep(0.02)
+
+
 @contextmanager
-def server(exe, proxy, pin=None):
-    cmd = [str(exe), "--test-server", str(proxy.server_address[1]), "0"]
-    if pin:
-        cmd.append(pin)
+def server(exe, proxy, pin="", multi=False, auth=False, preload=False):
+    cmd = [str(exe), "--test-server", str(proxy.server_address[1]), "0", pin,
+           "multi" if multi else "single", "auth" if auth else "none"]
+    if preload:
+        cmd.append("preload")
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace")
     try:
@@ -113,8 +159,12 @@ def server(exe, proxy, pin=None):
         yield proc, (ip, int(port))
     finally:
         if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=TIMEOUT)
+            try:
+                proc.communicate(input="\n", timeout=TIMEOUT)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=TIMEOUT)
+                raise
 
 
 def stop(proc, address):
@@ -125,11 +175,18 @@ def stop(proc, address):
         check(probe.connect_ex(address) != 0, "Listener still accepts connections")
 
 
-def open_tunnel(address, site, port=443):
-    sock = socket.create_connection(address, TIMEOUT)
+def auth_header(auth):
+    if auth is None:
+        return ""
+    token = base64.b64encode(":".join(auth).encode()).decode("ascii")
+    return f"Proxy-Authorization: Basic {token}\r\n"
+
+
+def open_tunnel(address, site, port=443, source=LOOPBACK, auth=None):
+    sock = socket.create_connection(address, TIMEOUT, (source, 0))
     try:
         target = f"{site}:{port}"
-        sock.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+        sock.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{auth_header(auth)}\r\n".encode())
         status, _, tail = read_header(sock)
         check(status[1:2] == [b"200"] and not tail, "CONNECT failed for " + site + ": " + repr(status))
         return sock
@@ -138,14 +195,14 @@ def open_tunnel(address, site, port=443):
         raise
 
 
-def roundtrip(sock):
-    payload = os.urandom(131073)
+def roundtrip(sock, size=131073):
+    payload = os.urandom(size)
     sock.sendall(payload)
     check(read_exact(sock, len(payload)) == payload, "Tunnel corrupted data")
 
 
-def exchange(address, site, barrier=None, port=443):
-    with open_tunnel(address, site, port) as sock:
+def exchange(address, site, barrier=None, port=443, source=LOOPBACK, auth=None):
+    with open_tunnel(address, site, port, source, auth) as sock:
         if barrier:
             barrier.wait(timeout=TIMEOUT)
         roundtrip(sock)
@@ -158,8 +215,8 @@ def closed(sock):
         pass
 
 
-def rejected(address, request, host="github.com"):
-    with socket.create_connection(address, TIMEOUT) as sock:
+def rejected(address, request, host="github.com", source=LOOPBACK):
+    with socket.create_connection(address, TIMEOUT, (source, 0)) as sock:
         try:
             sock.sendall(f"{request} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
             with sock.makefile("rb") as reader:
@@ -170,12 +227,12 @@ def rejected(address, request, host="github.com"):
             pass
 
 
-def plain_http(address, method, site):
+def plain_http(address, method, site, source=LOOPBACK, auth=None):
     target = f"http://{site}/update?source=wifi"
     body = os.urandom(131073) if method == "POST" else b""
     header = (f"{method} {target} HTTP/1.1\r\nHost: {site}\r\n"
-              f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n")
-    with socket.create_connection(address, TIMEOUT) as sock:
+              f"{auth_header(auth)}Content-Length: {len(body)}\r\nConnection: close\r\n\r\n")
+    with socket.create_connection(address, TIMEOUT, (source, 0)) as sock:
         sock.sendall(header.encode() + body)
         status, fields, tail = read_header(sock)
         check(status[1:2] == [b"200"], "HTTP proxy failed: " + repr(status))
@@ -194,6 +251,163 @@ def verify_requests(proxy, expected):
 
 def connect(site, port=443):
     return b"CONNECT", f"{site}:{port}".encode()
+
+
+def socks_handshake(sock, auth, deny=False):
+    method = 0 if auth is None else 2
+    sock.sendall(bytes((5, 1, method)))
+    selected = read_exact(sock, 2)
+    if deny and auth is None:
+        check(selected == b"\x05\xff", "SOCKS5 allowed anonymous authentication")
+        return
+    check(selected == bytes((5, method)), "Wrong SOCKS5 authentication method")
+    if auth is not None:
+        user, password = (part.encode() for part in auth)
+        sock.sendall(b"\x01" + bytes([len(user)]) + user + bytes([len(password)]) + password)
+        version, status = read_exact(sock, 2)
+        check(version == 1 and (status != 0) == deny, "Wrong SOCKS5 authentication result")
+
+
+@contextmanager
+def socks_tunnel(address, site, source, auth=None, deny=False):
+    with socket.create_connection(address, TIMEOUT, (source, 0)) as sock:
+        socks_handshake(sock, auth)
+        host = site.encode("ascii")
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + (443).to_bytes(2, "big"))
+        version, result, reserved, kind = read_exact(sock, 4)
+        check(version == 5 and reserved == 0 and (result != 0) == deny,
+              f"Unexpected SOCKS5 CONNECT result {result} for {site}")
+        size = read_exact(sock, 1)[0] if kind == 3 else {1: 4, 4: 16}[kind]
+        read_exact(sock, size + 2)
+        yield sock
+
+
+def events(proc):
+    entries = rows(proc, "events")
+    times = [int(row[0]) for row in entries]
+    check(times == sorted(times) and all(times), "Events must be timestamped in chronological order")
+    for row in entries:
+        check(len(row) == 6 and not any(token in ",".join(row) for token in
+              (*CREDENTIALS, "source=wifi", "/update")), "Unexpected private data in proxy log")
+    return [tuple(row[1:]) for row in entries]
+
+
+def run_multi(exe, proxy):
+    with server(exe, proxy, multi=True, preload=True) as (proc, address):
+        rejected(address, "CONNECT other.test:443", "other.test", PRIMARY)
+        rejected(address, "CONNECT example.test:443", "example.test", SECONDARY)
+        verify_requests(proxy, [])
+        print("PASS: device allowlist and block take effect from the first request")
+        command(proc, f"device {PRIMARY} allow inherit")
+        command(proc, f"device {SECONDARY} allow inherit")
+        command(proc, "limited")
+        expected = [connect("example.test"), connect("download.example.test")]
+        with open_tunnel(address, "example.test", source=PRIMARY) as first, \
+                socks_tunnel(address, "download.example.test", SECONDARY) as second:
+            first_size = 65539
+            roundtrip(first, first_size)
+            second.sendall(b"?")
+            check(read_exact(second, len(DOWNLOAD)) == DOWNLOAD, "SOCKS5 download corrupted")
+            command(proc, "peer", "PEER")
+            wait_for(lambda: stats(proc) == (2, first_size + len(DOWNLOAD), first_size + 1),
+                     "Wrong aggregate tunnel counters")
+            clients = {ip: tuple(map(int, values)) for ip, *values in rows(proc, "devices")}
+            check(set(clients) == {PRIMARY, SECONDARY}, "Missing device in multi-client mode")
+            for ip, received, sent in ((PRIMARY, first_size, first_size), (SECONDARY, len(DOWNLOAD), 1)):
+                active, down, up, last_seen = clients[ip]
+                check((active, down, up) == (1, received, sent) and last_seen > 0,
+                      f"Wrong counters for {ip}")
+            print("PASS: simultaneous HTTP CONNECT and SOCKS5, per-device traffic and totals")
+
+            command(proc, f"device {PRIMARY} allow other")
+            closed(first)
+            rejected(address, "CONNECT example.test:443", "example.test", PRIMARY)
+            with socks_tunnel(address, "other.test", SECONDARY, deny=True) as denied:
+                closed(denied)
+            with open_tunnel(address, "other.test", source=PRIMARY) as override:
+                expected.append(connect("other.test"))
+                command(proc, f"device {PRIMARY} block all")
+                closed(override)
+                rejected(address, "CONNECT other.test:443", "other.test", PRIMARY)
+                roundtrip(second)
+            command(proc, f"device {PRIMARY} allow inherit")
+            exchange(address, "example.test", source=PRIMARY)
+            expected.append(connect("example.test"))
+            rejected(address, "CONNECT other.test:443", "other.test", PRIMARY)
+            print("PASS: device-specific allowlist, live block, unblock and inheritance")
+
+            command(proc, f"device {PRIMARY} allow all")
+            with open_tunnel(address, "free.test", source=PRIMARY) as independent:
+                expected.append(connect("free.test"))
+                command(proc, "other")
+                closed(second)
+                roundtrip(independent)
+                command(proc, f"device {PRIMARY} allow inherit")
+                closed(independent)
+            rejected(address, "CONNECT free.test:443", "free.test", PRIMARY)
+            expected.append(plain_http(address, "GET", "other.test", SECONDARY))
+        verify_requests(proxy, expected)
+        wait_for(lambda: stats(proc)[0] == 0, "Revoked connections still active")
+        check(all(row[1] == "0" for row in rows(proc, "devices")), "Stale per-device active count")
+        log = events(proc)
+        for item in ((PRIMARY, "HTTPS", "allowed", "example.test", "443"),
+                     (SECONDARY, "SOCKS5", "allowed", "download.example.test", "443"),
+                     (PRIMARY, "HTTPS", "blocked", "free.test", "443"),
+                     (SECONDARY, "SOCKS5", "blocked", "other.test", "443"),
+                     (SECONDARY, "HTTP", "allowed", "other.test", "80")):
+            check(item in log, f"Missing proxy event {item}")
+        totals = stats(proc)
+        command(proc, "clear")
+        check(not events(proc) and stats(proc) == totals, "Clear must affect only the event log")
+        stop(proc, address)
+        print("PASS: global changes respect overrides, selective disconnects and event snapshots")
+
+
+def run_auth(exe, proxy):
+    with server(exe, proxy, auth=True) as (proc, address):
+        for auth in (None, ("test-client", "invalid")):
+            with socket.create_connection(address, TIMEOUT, (SECONDARY, 0)) as sock:
+                request = "CONNECT example.test:443" if auth else "GET http://example.test/"
+                sock.sendall(f"{request} HTTP/1.1\r\nHost: example.test\r\n{auth_header(auth)}\r\n".encode())
+                response, fields, _ = read_header(sock)
+                check(response[1] == b"407" and fields.get(b"proxy-authenticate", b"").lower().startswith(b"basic"),
+                      "HTTP proxy did not challenge missing or wrong credentials")
+            with socket.create_connection(address, TIMEOUT, (SECONDARY, 0)) as sock:
+                socks_handshake(sock, auth, deny=True)
+        command(proc, "peer", "PEER")
+        verify_requests(proxy, [])
+        exchange(address, "example.test", source=PRIMARY, auth=CREDENTIALS)
+        post = plain_http(address, "POST", "plain.test", PRIMARY, CREDENTIALS)
+        with socks_tunnel(address, "other.test", PRIMARY, auth=CREDENTIALS) as sock:
+            roundtrip(sock)
+        command(proc, "peer", "PEER " + PRIMARY)
+        with socket.create_connection(address, TIMEOUT, (PRIMARY, 0)) as sock:
+            sock.sendall(("CONNECT blocked.test:443 HTTP/1.1\r\nHost: blocked.test:443\r\n"
+                          + auth_header(CREDENTIALS) + "\r\n").encode())
+            status, _, _ = read_header(sock)
+            check(status[1] in (b"403", b"502"), "Upstream refusal ignored")
+        verify_requests(proxy, [connect("example.test"), post, connect("other.test"), connect("blocked.test")])
+        log = events(proc)
+        check(any(ip == SECONDARY and proto in ("HTTP", "HTTPS") and result == "auth"
+                  for ip, proto, result, _, _ in log), "Missing HTTP auth event")
+        check(any(ip == SECONDARY and proto == "SOCKS5" and result == "auth"
+                  for ip, proto, result, _, _ in log), "Missing SOCKS5 auth event")
+        check((PRIMARY, "HTTPS", "failed", "blocked.test", "443") in log, "Missing upstream failure event")
+        check(stats(proc)[2] >= 3 * 131073, "HTTP POST body was not counted in uploads")
+        stop(proc, address)
+        print("PASS: HTTP Basic and SOCKS5 authentication, peer binding, secret filtering and failure logs")
+
+
+def run_gost(exe, proxy):
+    with server(exe, proxy, multi=True, auth=True) as (proc, address):
+        exchange(address, "example.test", source=PRIMARY, auth=CREDENTIALS)
+        with socks_tunnel(address, "other.test", SECONDARY, auth=CREDENTIALS) as sock:
+            roundtrip(sock)
+        get = plain_http(address, "GET", "plain.test", PRIMARY, CREDENTIALS)
+        post = plain_http(address, "POST", "plain.test", SECONDARY, CREDENTIALS)
+        verify_requests(proxy, [connect("example.test"), connect("other.test"), get, post])
+        stop(proc, address)
+        print("PASS: bundled GOST forwards CONNECT, SOCKS5 tunnels, GET and binary POST to mock upstream")
 
 
 def run(exe, proxy):
@@ -279,6 +493,12 @@ if __name__ == "__main__":
         mock.requests = queue.Queue()
         threading.Thread(target=mock.serve_forever, daemon=True).start()
         try:
-            run(Path(sys.argv[1]).resolve(strict=True), mock)
+            executable = Path(sys.argv[1]).resolve(strict=True)
+            if os.environ.get("LANRELAY_TEST_GOST") == "1":
+                run_gost(executable, mock)
+            else:
+                run(executable, mock)
+                run_multi(executable, mock)
+                run_auth(executable, mock)
         finally:
             mock.shutdown()

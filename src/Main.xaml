@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="LanRelay · 局域网代理共享" Width="690" Height="819" MinWidth="540" MinHeight="598"
+        Title="LanRelay · 局域网代理共享|LanRelay · LAN proxy sharing" Width="940" Height="764" MinWidth="740" MinHeight="605"
         Background="#F3F6FB" WindowStartupLocation="CenterScreen"
         FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="#172946"
         TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
@@ -95,195 +95,259 @@
       <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/>
       <Setter Property="FontSize" Value="21"/><Setter Property="Margin" Value="0,5,0,0"/>
     </Style>
+    <Style TargetType="ListView">
+      <Setter Property="BorderThickness" Value="0"/><Setter Property="Background" Value="White"/>
+      <Setter Property="FontSize" Value="14"/><Setter Property="Foreground" Value="#203858"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+    <Style TargetType="ListViewItem">
+      <Setter Property="Padding" Value="7,12"/><Setter Property="Height" Value="45"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="GridViewColumnHeader">
+      <Setter Property="IsHitTestVisible" Value="False"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="GridViewColumnHeader">
+        <Border Background="#F3F6FB" Padding="12,10"><TextBlock Foreground="#53677F" Text="{TemplateBinding Content}" FontSize="13"/></Border>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
   </Window.Resources>
   <Viewbox Stretch="Uniform">
-    <Grid Width="674" Height="779" Background="#F3F6FB">
-      <Grid Margin="24,17,24,20">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="48"/><RowDefinition Height="175"/><RowDefinition Height="57"/><RowDefinition Height="106"/>
-          <RowDefinition Height="230"/><RowDefinition Height="47"/><RowDefinition Height="45"/>
-          <RowDefinition Height="34"/>
-        </Grid.RowDefinitions>
-        <Grid VerticalAlignment="Top">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock FontSize="23" FontWeight="Bold" Text="LanRelay 局域网代理共享" VerticalAlignment="Center"/>
-            <Border x:Name="StatusBox" Margin="13,1,0,0" CornerRadius="12" Background="#E5EAF2" Padding="10,4">
-              <StackPanel Orientation="Horizontal">
-                <Ellipse x:Name="Dot" Fill="#74859D" Width="7" Height="7" Margin="0,0,6,0"/>
-                <TextBlock x:Name="Status" Text="未开启" Foreground="#506079" FontSize="12" FontWeight="SemiBold"/>
-              </StackPanel>
-            </Border>
-          </StackPanel>
-          <Button x:Name="Help" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0" Padding="9,6,1,6" Foreground="#34577E">
+    <Border Width="924" Height="724" Background="#F3F6FB" Padding="25,17,25,20">
+      <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="49"/><RowDefinition Height="59"/><RowDefinition/><RowDefinition Height="75"/></Grid.RowDefinitions>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Border Width="36" Height="36" Background="#214DD3" CornerRadius="11">
+            <Grid>
+              <Path Data="M7,15 Q18,4 29,15 M11,20 Q18,13 25,20 M15,25 Q18,22 21,25" Stroke="#FFFFFF" StrokeThickness="2.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Grid>
+          </Border>
+          <TextBlock Text="LanRelay" Margin="10,-3,8,0" FontFamily="Segoe UI" FontWeight="Bold" FontSize="26" VerticalAlignment="Center"/>
+          <TextBlock Text="v1.2.0" FontFamily="Segoe UI" Foreground="#677D9B" FontSize="14" VerticalAlignment="Center" Margin="0,4,15,0"/>
+          <Border x:Name="StatusBox" CornerRadius="13" Background="#E5EAF2" Padding="11,5">
             <StackPanel Orientation="Horizontal">
-              <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="15" Text="&#xE897;" VerticalAlignment="Center" Margin="0,0,6,0"/>
-              <TextBlock Text="使用说明" FontSize="13"/>
+              <Ellipse x:Name="Dot" Fill="#74859D" Width="7" Height="7" Margin="0,0,6,0"/>
+              <TextBlock x:Name="Status" Text="未开启" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12"/>
             </StackPanel>
+          </Border>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Button x:Name="Language" Content="English" Foreground="#2F5076" Background="Transparent" BorderThickness="0"/>
+          <Button x:Name="Help" Content="使用说明|Help" Foreground="#2F5076" Padding="13,7"/>
+        </StackPanel>
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,5,0,13">
+          <Button x:Name="NavOverview" Padding="20,8" Margin="0,0,6,0" BorderThickness="0">
+            <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE80F;" Margin="0,1,8,0" VerticalAlignment="Center"/>
+              <TextBlock Text="共享概览|Overview" FontWeight="SemiBold"/></StackPanel>
           </Button>
-        </Grid>
-        <Border Grid.Row="1" CornerRadius="17">
-          <Border.Background>
-            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.7">
-              <GradientStop Color="#173DA9" Offset="0"/><GradientStop Color="#215ADA" Offset="0.62"/>
-              <GradientStop Color="#347AEE" Offset="1"/>
-            </LinearGradientBrush>
-          </Border.Background>
-          <Grid>
-            <Canvas Width="201" Height="175" HorizontalAlignment="Right" ClipToBounds="True" IsHitTestVisible="False">
-              <Ellipse Width="184" Height="184" Stroke="#28E4F5FF" StrokeThickness="1.4" Canvas.Left="21" Canvas.Top="-4"/>
-              <Ellipse Width="149" Height="149" Fill="#11E4F5FF" Stroke="#28E4F5FF" StrokeThickness="1.2" Canvas.Left="38.5" Canvas.Top="13.5"/>
-              <Canvas Canvas.Left="55" Canvas.Top="58">
-                <Canvas.RenderTransform><RotateTransform Angle="-10" CenterX="59" CenterY="38"/></Canvas.RenderTransform>
-                <Rectangle Width="120" Height="78" RadiusX="11" RadiusY="11" Fill="#112B76" Opacity="0.38" Canvas.Top="5"/>
-                <Rectangle Width="120" Height="78" RadiusX="11" RadiusY="11" Fill="#133D98" Stroke="#C0E3FF" StrokeThickness="2"/>
-                <Rectangle Width="109" Height="67" Canvas.Left="5.5" Canvas.Top="5.5" RadiusX="6" RadiusY="6">
-                  <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#6CBAFF" Offset="0"/><GradientStop Color="#2969DD" Offset="1"/>
-                  </LinearGradientBrush></Rectangle.Fill>
-                </Rectangle>
-                <Path Data="M 6,58 Q 30,33 62,51 Q 84,63 114,31 L 114,66 Q 114,72 108,72 L 12,72 Q 6,72 6,66 Z" Fill="#3FC7E9FF"/>
-                <Path Stroke="White" StrokeThickness="3.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                      Data="M60,20 L60,44 M50,35 L60,45 70,35 M43,49 L43,54 Q43,57 46,57 L74,57 Q77,57 77,54 L77,49"/>
+          <Button x:Name="NavDevices" Padding="20,8" Margin="0,0,6,0" BorderThickness="0">
+            <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE772;" Margin="0,1,8,0" VerticalAlignment="Center"/>
+              <TextBlock Text="设备管理|Devices" FontWeight="SemiBold"/></StackPanel>
+          </Button>
+          <Button x:Name="NavLogs" Padding="20,8" Margin="0,0,6,0" BorderThickness="0">
+            <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE81C;" Margin="0,1,8,0" VerticalAlignment="Center"/>
+              <TextBlock Text="访问记录|Activity" FontWeight="SemiBold"/></StackPanel>
+          </Button>
+          <Button x:Name="NavSettings" Padding="20,8" Margin="0,0,6,0" BorderThickness="0">
+            <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" Margin="0,1,8,0" VerticalAlignment="Center"/>
+              <TextBlock Text="连接设置|Settings" FontWeight="SemiBold"/></StackPanel>
+          </Button>
+        </StackPanel>
+        <TextBlock Grid.Row="1" Text="GOST 3.3.3   ·   HTTP + SOCKS5" FontFamily="Segoe UI Semibold" Foreground="#5A6E88" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,4,8"/>
+        <Grid x:Name="Overview" Grid.Row="2">
+          <Grid.RowDefinitions><RowDefinition Height="184"/><RowDefinition Height="113"/><RowDefinition/></Grid.RowDefinitions>
+          <Border CornerRadius="18">
+            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0.65"><GradientStop Color="#163996" Offset="0"/><GradientStop Color="#2055D5" Offset="0.56"/><GradientStop Color="#3879F4" Offset="1"/></LinearGradientBrush></Border.Background>
+            <Grid>
+              <Canvas ClipToBounds="True" IsHitTestVisible="False" Width="360" HorizontalAlignment="Right">
+                <Ellipse Width="360" Height="360" Canvas.Top="-88" Canvas.Left="46" Stroke="#27DDF4FF" StrokeThickness="1.5"/>
+                <Ellipse Width="298" Height="298" Canvas.Top="-57" Canvas.Left="77" Fill="#0EFFFFFF" Stroke="#26DDF4FF"/>
+                <Ellipse Width="240" Height="240" Canvas.Top="-28" Canvas.Left="106" Fill="#0AFFFFFF" Stroke="#26DDF4FF"/>
               </Canvas>
-              <Ellipse Width="49" Height="49" Canvas.Left="33" Canvas.Top="30" Fill="#A3F1EA"/>
-              <Path Data="M44,50 Q57.5,39 71,50 M49,55 Q57.5,48 66,55 M54,60 Q57.5,57 61,60"
-                    Stroke="#135AA8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeThickness="3"/>
-              <Ellipse Width="4.3" Height="4.3" Canvas.Left="55.3" Canvas.Top="63.5" Fill="#135AA8"/>
-              <Path Data="M164,31 L167,37 173,40 167,43 164,49 161,43 155,40 161,37 Z" Fill="#BEF4EF"/>
-            </Canvas>
-            <StackPanel VerticalAlignment="Center" Margin="23,0,182,0">
-              <TextBlock Text="设备端 HTTP 代理地址" Foreground="#D8E7FF" FontSize="14"/>
-              <StackPanel Orientation="Horizontal" Margin="0,7,0,8">
-                <TextBlock x:Name="Address" FontFamily="Consolas" FontWeight="Bold" Foreground="White"
-                           FontSize="30.5" VerticalAlignment="Center" Text="正在检测…"/>
-                <Button x:Name="Copy" ToolTip="复制代理地址" AutomationProperties.Name="复制代理地址"
-                        FontFamily="Segoe MDL2 Assets" Content="&#xE8C8;" FontSize="16" Foreground="White" Background="#25FFFFFF"
-                        Padding="8" BorderBrush="#41FFFFFF" Margin="10,0,0,0" Width="34" Height="34" VerticalAlignment="Center"/>
+              <StackPanel VerticalAlignment="Center" Margin="27,0,220,0">
+                <TextBlock Text="设备端代理地址|Proxy address for your devices" FontSize="15" Foreground="#DAE8FF"/>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,10">
+                  <TextBlock x:Name="Address" FontFamily="Consolas" FontSize="37" FontWeight="Bold" VerticalAlignment="Center" Foreground="White"/>
+                  <Button x:Name="Copy" Content="&#xE8C8;" FontFamily="Segoe MDL2 Assets" ToolTip="复制代理地址|Copy address" Foreground="White" Background="#23FFFFFF" BorderBrush="#55FFFFFF" Padding="9" Margin="15,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock Text="在设备的 Wi-Fi 设置里选择手动代理，分别填写地址和端口。|Select manual proxy in Wi-Fi settings. Enter the address and port separately." FontSize="14" Foreground="#EBF5FF"/>
+                <TextBlock x:Name="SharingMode" FontSize="13" Foreground="#CDDEFF" Margin="0,6,0,0"/>
               </StackPanel>
-              <TextBlock x:Name="Instructions" Foreground="#E4EDFF" FontSize="13" LineHeight="21" Text="在手机或平板的 Wi-Fi 设置中选择手动代理。&#x0a;分别填写上方的服务器地址和端口。"/>
-            </StackPanel>
-          </Grid>
-        </Border>
-        <Grid Grid.Row="2" Margin="0,13,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition/><ColumnDefinition Width="9"/><ColumnDefinition/><ColumnDefinition Width="9"/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
-          <TextBlock Text="放行范围" FontSize="15" FontWeight="Bold" Margin="4,0,0,0" VerticalAlignment="Center"/>
-          <Button x:Name="AllowAll" Grid.Column="1" ToolTip="将支持的网页请求交给本机代理决定如何处理">
-            <StackPanel Orientation="Horizontal">
-              <TextBlock x:Name="AllMark" Text="✓" Margin="0,0,7,0" FontWeight="Bold"/>
-              <TextBlock FontWeight="SemiBold" Text="全部放行"/>
-            </StackPanel>
-          </Button>
-          <Button x:Name="Custom" Grid.Column="3" ToolTip="仅允许指定的域名、子域和 IP">
-            <StackPanel Orientation="Horizontal">
-              <TextBlock x:Name="CustomMark" Text="✓" Margin="0,0,7,0" FontWeight="Bold"/>
-              <TextBlock x:Name="CustomLabel" FontWeight="SemiBold" Text="指定放行"/>
-            </StackPanel>
-          </Button>
-          <Button x:Name="EditRules" Grid.Column="5" FontFamily="Segoe MDL2 Assets" FontSize="16" Content="&#xE70F;"
-                  Padding="5" ToolTip="编辑放行列表" AutomationProperties.Name="编辑放行列表"/>
+              <Button x:Name="ShowQR" HorizontalAlignment="Right" VerticalAlignment="Center" Width="145" Height="145" Padding="0" Background="White" BorderThickness="0" Margin="0,0,29,0" ToolTip="点击放大二维码，不含密码|Click to expand. No credentials included.">
+                <Image x:Name="QRCode" Width="135" Height="135" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+              </Button>
+            </Grid>
+          </Border>
+          <Border Grid.Row="1" Margin="0,14,0,0" Style="{StaticResource Card}">
+            <UniformGrid Rows="1" Columns="4" VerticalAlignment="Center">
+              <Border BorderThickness="0,0,0,0" BorderBrush="#E2E9F3" Padding="23,0">
+                <StackPanel><TextBlock Text="活跃设备|Active devices" Style="{StaticResource Muted}"/><TextBlock x:Name="Client" Text="0" Style="{StaticResource Number}"/></StackPanel>
+              </Border>
+              <Border BorderThickness="1,0,0,0" BorderBrush="#E2E9F3" Padding="23,0">
+                <StackPanel><TextBlock Text="↓  下载速度|↓  Download" Style="{StaticResource Muted}"/><TextBlock x:Name="Down" Text="0 KiB/s" Style="{StaticResource Number}"/></StackPanel>
+              </Border>
+              <Border BorderThickness="1,0,0,0" BorderBrush="#E2E9F3" Padding="23,0">
+                <StackPanel><TextBlock Text="↑  上传速度|↑  Upload" Style="{StaticResource Muted}"/><TextBlock x:Name="Up" Text="0 KiB/s" Style="{StaticResource Number}"/></StackPanel>
+              </Border>
+              <Border BorderThickness="1,0,0,0" BorderBrush="#E2E9F3" Padding="23,0">
+                <StackPanel><TextBlock Text="本次总流量|Session traffic" Style="{StaticResource Muted}"/><TextBlock x:Name="Total" Text="0 MiB" Style="{StaticResource Number}"/></StackPanel>
+              </Border>
+            </UniformGrid>
+          </Border>
+          <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,14,0,0" Padding="22,16">
+            <Grid>
+              <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="49"/><RowDefinition Height="38"/><RowDefinition/></Grid.RowDefinitions>
+              <TextBlock Text="默认放行范围|Default access" FontSize="16" FontWeight="Bold"/>
+              <Button x:Name="Manage" Content="管理设备规则  →|Device rules  →" Foreground="#2359C7" Background="Transparent" HorizontalAlignment="Right" VerticalAlignment="Top" BorderThickness="0" Padding="3,0"/>
+              <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="51"/></Grid.ColumnDefinitions>
+                <Button x:Name="AllowAll" FontWeight="SemiBold"/>
+                <Button x:Name="Custom" Grid.Column="2" FontWeight="SemiBold"/>
+                <Button x:Name="EditRules" Grid.Column="4" Content="&#xE70F;" FontSize="16" FontFamily="Segoe MDL2 Assets" ToolTip="编辑默认列表|Edit default list"/>
+              </Grid>
+              <TextBlock x:Name="PolicyInfo" Grid.Row="2" VerticalAlignment="Center" Style="{StaticResource Muted}"/>
+              <Border Grid.Row="3" BorderBrush="#E5EAF4" BorderThickness="0,1,0,0">
+                <Grid VerticalAlignment="Bottom">
+                  <TextBlock x:Name="Route" Foreground="#465D7C" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,155,0"/>
+                  <Button x:Name="Configure" Content="修改设置|Edit settings" Foreground="#2359C7" HorizontalAlignment="Right" Padding="14,6"/>
+                </Grid>
+              </Border>
+            </Grid>
+          </Border>
         </Grid>
-        <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,13,0,0">
-          <Grid VerticalAlignment="Center">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="1.12*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <StackPanel Margin="22,0,0,0">
-              <TextBlock Text="设备地址" Style="{StaticResource Muted}"/>
-              <TextBlock x:Name="Client" Text="等待连接" Style="{StaticResource Number}" />
-            </StackPanel>
-            <Border Grid.Column="1" BorderThickness="1,0" BorderBrush="#E2E9F2" Padding="24,0">
-              <StackPanel>
-                <TextBlock Text="当前下载速度" Style="{StaticResource Muted}"/>
-                <TextBlock x:Name="Speed" Text="0 KiB/s" Style="{StaticResource Number}"/>
-              </StackPanel>
-            </Border>
-            <StackPanel Grid.Column="2" Margin="25,0,0,0">
-              <TextBlock Text="本次累计下载" Style="{StaticResource Muted}"/>
-              <TextBlock x:Name="Total" Text="0 MiB" Style="{StaticResource Number}"/>
-            </StackPanel>
+        <Border Grid.Row="2" x:Name="Devices" Visibility="Collapsed" Style="{StaticResource Card}" Padding="22,18">
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="34"/><RowDefinition/><RowDefinition Height="54"/></Grid.RowDefinitions>
+            <TextBlock Text="设备管理|Devices" FontSize="19" FontWeight="Bold"/>
+            <TextBlock Grid.Row="1" Text="按设备 IPv4 地址管理。路由器重新分配地址后，请核对设备身份。|Rules follow IPv4 addresses. Check the device again if its address changes." Style="{StaticResource Muted}"/>
+            <ListView x:Name="Peers" Grid.Row="2" SelectionMode="Single">
+              <ListView.View>
+                <GridView AllowsColumnReorder="False">
+                  <GridViewColumn Header="设备 IP|Device IP" Width="151"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding IP}" ToolTip="{Binding IP}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="状态|State" Width="112"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding State}" ToolTip="{Binding State}" TextTrimming="CharacterEllipsis" Foreground="{Binding Highlight}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="放行方式|Access" Width="151"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Policy}" ToolTip="{Binding Policy}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="下载|Downloaded" Width="135"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Down}" ToolTip="{Binding Down}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="上传|Uploaded" Width="135"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Up}" ToolTip="{Binding Up}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="最近活动|Last seen" Width="116"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Seen}" ToolTip="{Binding Seen}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                </GridView>
+              </ListView.View>
+            </ListView>
+            <TextBlock Grid.Row="2" x:Name="PeersEmpty" Foreground="#6B809E" Text="设备发出请求后会出现在这里。|Devices will appear after their first request." HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <Grid Grid.Row="3" Margin="0,14,0,0">
+              <StackPanel Orientation="Horizontal"><TextBox x:Name="ManualIP" Width="171" MaxLength="15" ToolTip="输入设备 IPv4 地址|Enter a device IPv4 address"/><Button x:Name="AddIP" Margin="8,0,0,0" Content="按 IP 添加|Add by IP"/></StackPanel>
+              <StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button x:Name="Block" Margin="8,0" Padding="16,8"/><Button x:Name="DeviceEdit" Content="设置规则|Set rules" Background="#225ADB" Foreground="White"/></StackPanel>
+            </Grid>
           </Grid>
         </Border>
-        <Border Grid.Row="4" Style="{StaticResource Card}" Margin="0,13,0,0" Padding="21,14">
+
+        <Border Grid.Row="2" x:Name="Logs" Visibility="Collapsed" Style="{StaticResource Card}" Padding="22,18">
           <Grid>
-            <Grid.RowDefinitions><RowDefinition Height="35"/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="1.25*"/><ColumnDefinition Width="17"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <TextBlock Text="连接设置" FontSize="16" FontWeight="Bold" VerticalAlignment="Top" Margin="0,1"/>
-            <Button x:Name="Refresh" Grid.Column="2" Padding="5,2,1,4" Background="Transparent" Foreground="#225ACA" BorderThickness="0" HorizontalAlignment="Right" VerticalAlignment="Top">
-              <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" Margin="0,1,6,0" VerticalAlignment="Center"/>
-                <TextBlock Text="重新检测" FontSize="13"/></StackPanel>
-            </Button>
-            <StackPanel Grid.Row="1">
-              <TextBlock Style="{StaticResource Muted}" Text="共享网卡" Margin="0,0,0,6"/>
-              <ComboBox x:Name="Lan" FontSize="14" Height="39" DisplayMemberPath="Display" MaxDropDownHeight="175"
-                        Background="#F8FAFE" BorderBrush="#D4DFEF" Foreground="#183150" VerticalContentAlignment="Center">
-                <ComboBox.Template>
-                  <ControlTemplate TargetType="ComboBox">
-                    <Grid>
-                      <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" ClickMode="Press">
-                        <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-                          <Border Background="#F8FAFE" BorderBrush="#D4DFEF" BorderThickness="1" CornerRadius="7">
-                            <Path HorizontalAlignment="Right" Margin="0,0,14,0" VerticalAlignment="Center" Stroke="#496584" StrokeThickness="1.5" Data="M0,0 L5,5 10,0"/>
-                          </Border>
-                        </ControlTemplate></ToggleButton.Template>
-                      </ToggleButton>
-                      <TextBlock IsHitTestVisible="False" Margin="12,0,32,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                 Text="{Binding SelectedItem.Display, RelativeSource={RelativeSource TemplatedParent}}"/>
-                      <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False">
-                        <Border Background="White" BorderBrush="#D4DFEF" BorderThickness="1" CornerRadius="6" Padding="5" MinWidth="{TemplateBinding ActualWidth}">
-                          <ScrollViewer MaxHeight="175"><ItemsPresenter/></ScrollViewer>
-                        </Border>
-                      </Popup>
-                    </Grid>
-                  </ControlTemplate>
-                </ComboBox.Template>
-              </ComboBox>
+            <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="34"/><RowDefinition/><RowDefinition Height="54"/></Grid.RowDefinitions>
+            <TextBlock Text="访问记录|Activity" FontSize="19" FontWeight="Bold"/>
+            <TextBlock Grid.Row="1" Text="最近 300 条请求仅保存在内存中。记录主机名，不保存网址路径、正文或口令。|Last 300 requests in memory. No URL paths, message bodies or passwords." Style="{StaticResource Muted}"/>
+            <ListView x:Name="Events" Grid.Row="2" SelectionMode="Single">
+              <ListView.View>
+                <GridView AllowsColumnReorder="False">
+                  <GridViewColumn Header="时间|Time" Width="95"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Time}" ToolTip="{Binding Time}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="设备 IP|Device IP" Width="146"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding IP}" ToolTip="{Binding IP}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="协议|Protocol" Width="96"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Protocol}" ToolTip="{Binding Protocol}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="目标主机与端口|Destination" Width="337"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Target}" ToolTip="{Binding Target}" TextTrimming="CharacterEllipsis" Foreground="{Binding Ink}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                  <GridViewColumn Header="结果|Result" Width="124"><GridViewColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" TextTrimming="CharacterEllipsis" Foreground="{Binding Highlight}" />
+                  </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                </GridView>
+              </ListView.View>
+            </ListView>
+            <TextBlock Grid.Row="2" x:Name="EventsEmpty" Foreground="#6B809E" Text="暂无访问记录|No requests yet" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <Grid Grid.Row="3" Margin="0,14,0,0">
+              <TextBlock VerticalAlignment="Center" Style="{StaticResource Muted}" Text="关闭共享后清空。|Cleared when sharing stops."/>
+              <StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button x:Name="ClearLogs" Content="清空记录|Clear history"/></StackPanel>
+            </Grid>
+          </Grid>
+        </Border>
+        <Border Grid.Row="2" x:Name="Settings" Visibility="Collapsed" Style="{StaticResource Card}" Padding="23,17">
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="43"/><RowDefinition Height="87"/><RowDefinition Height="87"/><RowDefinition Height="52"/><RowDefinition Height="89"/><RowDefinition Height="49"/><RowDefinition/></Grid.RowDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <TextBlock FontSize="18" FontWeight="Bold" Text="连接与安全|Network and security" VerticalAlignment="Center"/>
+            <Button x:Name="Refresh" Grid.Column="2" Content="重新检测|Detect again" Padding="13,6" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            <StackPanel Grid.Row="1" Margin="0,7">
+              <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,6" Text="共享网卡|Network adapter"/>
+              <ComboBox x:Name="Lan" DisplayMemberPath="Display" Height="39" Padding="10,7" VerticalContentAlignment="Center"/>
             </StackPanel>
-            <StackPanel Grid.Row="1" Grid.Column="2">
-              <TextBlock Text="共享端口" Style="{StaticResource Muted}" Margin="0,0,0,6"/>
+            <StackPanel Grid.Row="1" Grid.Column="2" Margin="0,7">
+              <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,6" Text="共享端口  ·  HTTP + SOCKS5|Shared port  ·  HTTP + SOCKS5"/>
               <TextBox x:Name="Port" MaxLength="5" Text="18080"/>
             </StackPanel>
-            <StackPanel Grid.Row="2">
+            <StackPanel Grid.Row="2" Margin="0,7">
               <Grid Margin="0,0,0,6">
-                <TextBlock Text="电脑代理" Style="{StaticResource Muted}"/>
-                <CheckBox x:Name="AutoProxy" HorizontalAlignment="Right" Content="读取系统代理" IsChecked="True"/>
+                <TextBlock Style="{StaticResource Muted}" Text="电脑 HTTP 代理|Upstream HTTP proxy"/>
+                <CheckBox x:Name="AutoProxy" IsChecked="True" Content="读取系统代理|Use system proxy" HorizontalAlignment="Right"/>
               </Grid>
-              <TextBox x:Name="Upstream" MaxLength="260" ToolTip="HTTP 或混合代理，例如 127.0.0.1:10808"/>
+              <TextBox x:Name="Upstream" MaxLength="260"/>
             </StackPanel>
-            <StackPanel Grid.Column="2" Grid.Row="2">
-              <TextBlock Text="指定设备 IP（可选）" Style="{StaticResource Muted}" Margin="0,0,0,6"/>
-              <Grid>
-                <TextBox x:Name="ClientIP" MaxLength="15"/>
-                <TextBlock IsHitTestVisible="False" FontSize="13" VerticalAlignment="Center" Margin="12,0" Foreground="#75869D" Text="自动绑定首台连接设备">
-                  <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/>
-                    <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=ClientIP}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
-                  </Style></TextBlock.Style>
-                </TextBlock>
+            <StackPanel Grid.Row="2" Grid.Column="2" Margin="0,7">
+              <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,6" Text="单设备 IP（留空绑定首台设备）|Single device IP (blank binds the first device)"/>
+              <TextBox x:Name="ClientIP" MaxLength="15"/>
+            </StackPanel>
+            <Border Grid.ColumnSpan="3" Grid.Row="3" Background="#EEF4FF" CornerRadius="8" Padding="13,0" Margin="0,2">
+              <Grid VerticalAlignment="Center">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <CheckBox x:Name="Multi" Content="允许同一子网多台设备接入|Allow multiple devices on this subnet"/>
+                <CheckBox x:Name="Auth" Grid.Column="1" Content="要求用户名和密码|Require a username and password" Margin="12,0,0,0"/>
               </Grid>
+            </Border>
+            <StackPanel Grid.Row="4" Margin="0,11,0,0">
+              <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,6" Text="用户名|Username"/>
+              <TextBox x:Name="User" MaxLength="255"/>
             </StackPanel>
+            <StackPanel Grid.Row="4" Grid.Column="2" Margin="0,11,0,0">
+              <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,6" Text="专用密码（请勿复用常用密码）|Password (use a unique password)"/>
+              <PasswordBox x:Name="Password" MaxLength="255" VerticalContentAlignment="Center" Height="39" Padding="9,0" BorderBrush="#CCD9EA" Background="#F7FAFF"/>
+            </StackPanel>
+            <TextBlock Grid.Row="5" Grid.ColumnSpan="3" TextWrapping="Wrap" FontSize="13" Foreground="#556C8A"
+                       Text="修改连接设置前请先停止共享。认证信息在局域网内以明文传输，请只在可信网络使用。|Stop sharing to edit the network settings. Credentials travel unencrypted on the LAN. Use only on trusted networks."/>
+            <Border Grid.Row="6" Grid.ColumnSpan="3" BorderThickness="0,1,0,0" BorderBrush="#E0E6F0" Padding="0,10,0,0">
+              <Grid VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
+                  <CheckBox x:Name="AutoStart" Content="启动时共享|Share on launch" IsChecked="True"/>
+                  <CheckBox x:Name="AutoCheck" Content="自动检查 GitHub 更新|Check GitHub automatically" IsChecked="True" Margin="23,0,0,0"/>
+                </StackPanel>
+                <Button x:Name="Check" Content="检查更新|Check for updates" Padding="14,7" HorizontalAlignment="Right"/>
+              </Grid>
+            </Border>
           </Grid>
         </Border>
-        <Grid Grid.Row="5" Margin="3,0">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock x:Name="InfoIcon" Text="&#xE946;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Foreground="#47688E" Margin="0,0,9,0" FontSize="15"/>
-            <TextBlock x:Name="Info" TextTrimming="CharacterEllipsis" MaxWidth="592" FontSize="13" Foreground="#476283" Text="限一台设备。所有网页请求按电脑代理规则处理。"/>
+        <Grid Grid.Row="3" Margin="0,15,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="137"/><ColumnDefinition Width="12"/><ColumnDefinition Width="190"/></Grid.ColumnDefinitions>
+          <StackPanel VerticalAlignment="Center" Margin="1,0,16,0">
+            <TextBlock x:Name="Info" TextWrapping="Wrap" MaxHeight="39" TextTrimming="CharacterEllipsis" FontSize="13"/>
+            <TextBlock Text="最小化到托盘继续共享，关闭窗口退出。|Minimize to tray to keep sharing. Close to quit." FontSize="12" Margin="0,4,0,0" Foreground="#687E99"/>
           </StackPanel>
-        </Grid>
-        <Grid Grid.Row="6">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
-          <Button x:Name="Test" FontSize="15" FontWeight="SemiBold">
-            <StackPanel Orientation="Horizontal">
-              <Path Data="M0,9 H4 L8,1 L12,16 L15,9 H20" Stroke="#34577E" StrokeThickness="1.8" StrokeLineJoin="Round" VerticalAlignment="Center" Margin="0,0,9,0"/>
-              <TextBlock x:Name="TestText" Text="测试连接"/>
-            </StackPanel>
-          </Button>
-          <Button Grid.Column="2" x:Name="Toggle" FontSize="15" Foreground="White" Background="#225DE0" FontWeight="SemiBold" BorderThickness="0">
-            <StackPanel Orientation="Horizontal"><TextBlock x:Name="ActionIcon" Text="&#xE768;" FontFamily="Segoe MDL2 Assets" Margin="0,0,10,0" VerticalAlignment="Center"/>
-              <TextBlock x:Name="ActionText" Text="开始共享"/></StackPanel>
-          </Button>
-        </Grid>
-        <Grid Grid.Row="7" Margin="2,12,2,0">
-          <CheckBox x:Name="AutoStart" Content="打开程序时自动共享" IsChecked="True"/>
-          <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Text="最小化继续共享，关闭窗口即停止" Style="{StaticResource Muted}"/>
+          <Button Grid.Column="1" Height="47" x:Name="Test" Padding="6,0"/>
+          <Button Grid.Column="3" Height="47" x:Name="Toggle" FontWeight="SemiBold" Foreground="White" BorderThickness="0"/>
         </Grid>
       </Grid>
-    </Grid>
+    </Border>
   </Viewbox>
 </Window>

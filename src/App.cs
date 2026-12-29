@@ -6,7 +6,8 @@ using System.Net.Sockets;
 using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Reflection;
-using System.Runtime.InteropServices;
+using System.Linq;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,42 +21,44 @@ using System.Windows.Media.Imaging;
 [assembly: AssemblyTitle("LanRelay 局域网代理共享")]
 [assembly: AssemblyProduct("LanRelay")]
 [assembly: AssemblyDescription("供同一局域网设备使用的 HTTP 代理转发工具")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace LanRelay
 {
     sealed partial class AppUI
     {
         readonly Window w;
-        readonly TextBox port, upstream, ip;
-        readonly TextBlock client, speed, total, address, info, status;
-        readonly Button toggle, test, refresh, copy;
-        readonly CheckBox autoProxy, autoStart;
+        readonly TextBox port, upstream, ip, user;
+        readonly PasswordBox password;
+        readonly TextBlock info, status;
+        readonly Button toggle, test, refresh;
         readonly ComboBox lan;
+        readonly CheckBox autoProxy, autoStart, multi, auth, autoCheck;
         readonly DispatcherTimer tick = new DispatcherTimer();
         readonly Stopwatch watch = Stopwatch.StartNew();
-        readonly string settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                                  "LanRelay", "options.txt");
         Relay relay;
-        bool starting, testing, closing;
+        GostCore core;
+        bool starting, testing, closing, english, damaged;
         volatile bool addressChanged;
-        long previous, lastTick;
-        volatile string testNote;
-        int noteUntil;
-        bool testBad;
-        string savedLan = "", manual = "";
-        string stateInfo = "";
+        long previous, previousUp, lastTick;
+        double noteUntil;
+        string manual = "", savedLan = "", activePage = "Overview", qrAddress = "";
         bool stateBad;
+        static readonly string[] Pages = { "Overview", "Devices", "Logs", "Settings" };
 
-        static SolidColorBrush ColorOf(string hex) { return (SolidColorBrush)new BrushConverter().ConvertFromString(hex); }
-
-        static Window Load(string file)
+        static readonly Dictionary<string,SolidColorBrush> palette = new Dictionary<string,SolidColorBrush>();
+        static SolidColorBrush ColorOf(string hex)
         {
-            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(file))
-                return (Window)XamlReader.Load(s);
+            SolidColorBrush brush;
+            if (!palette.TryGetValue(hex,out brush))
+            {
+                brush = (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
+                brush.Freeze();
+                palette[hex] = brush;
+            }
+            return brush;
         }
-
-        T Get<T>(string name) where T: class { return (T)w.FindName(name); }
+        TControl Get<TControl>(string name) where TControl: class { return (TControl)w.FindName(name); }
         LanOption Selected { get { return lan.SelectedItem as LanOption; } }
         string Endpoint { get { return Selected == null ? "" : Selected.Address + ":" + port.Text.Trim(); } }
 
@@ -72,28 +75,32 @@ namespace LanRelay
             port = Get<TextBox>("Port");
             upstream = Get<TextBox>("Upstream");
             ip = Get<TextBox>("ClientIP");
-            client = Get<TextBlock>("Client");
-            speed = Get<TextBlock>("Speed");
-            total = Get<TextBlock>("Total");
-            address = Get<TextBlock>("Address");
+            user = Get<TextBox>("User");
+            password = Get<PasswordBox>("Password");
             info = Get<TextBlock>("Info");
             status = Get<TextBlock>("Status");
             toggle = Get<Button>("Toggle");
             test = Get<Button>("Test");
             refresh = Get<Button>("Refresh");
-            copy = Get<Button>("Copy");
             autoStart = Get<CheckBox>("AutoStart");
+            autoCheck = Get<CheckBox>("AutoCheck");
             autoProxy = Get<CheckBox>("AutoProxy");
+            multi = Get<CheckBox>("Multi");
+            auth = Get<CheckBox>("Auth");
             LoadSettings();
+            SetupDesktop();
             SetupModes();
-            Reload();
+            SetupDevices();
+            foreach (string name in Pages)
+                Get<Button>("Nav" + name).Click += delegate { Navigate(name); };
+            Get<Button>("Configure").Click += delegate { Navigate("Settings"); };
+            Get<Button>("Manage").Click += delegate { Navigate("Devices"); };
             toggle.Click += delegate
             {
                 if (relay == null) Start();
-                else if (ConfirmStop()) Stop("共享已停止。可以调整网卡、端口和代理设置。", false);
+                else if (ConfirmStop()) Stop(T("共享已停止。", "Sharing stopped."), false);
             };
             test.Click += delegate { RunTests(); };
-            Get<Button>("Help").Click += delegate { Help(); };
             refresh.Click += delegate
             {
                 bool resume = relay != null;
@@ -103,6 +110,9 @@ namespace LanRelay
                 if (resume) Start();
             };
             autoStart.Click += delegate { SaveSettings(); };
+            autoCheck.Click += delegate { SaveSettings(); if (autoCheck.IsChecked == true) CheckVersion(false); };
+            multi.Click += delegate { UpdateControls(); SaveSettings(); };
+            auth.Click += delegate { UpdateControls(); SaveSettings(); };
             autoProxy.Click += delegate
             {
                 if (autoProxy.IsChecked == true) manual = upstream.Text.Trim();
@@ -111,11 +121,14 @@ namespace LanRelay
             };
             lan.SelectionChanged += delegate { UpdateAddress(); };
             port.TextChanged += delegate { UpdateAddress(); };
-            copy.Click += delegate
+            upstream.TextChanged += delegate { UpdateRoute(); };
+            Get<Button>("Copy").Click += delegate
             {
-                try { Clipboard.SetText(Endpoint); Note("已复制 " + Endpoint + "。请在设备上填写相同地址。", false, 4); }
-                catch { Note("剪贴板正忙，请直接输入上方的地址。", true, 4); }
+                try { Clipboard.SetText(Endpoint); Note(T("已复制 ", "Copied ") + Endpoint, false, 4); }
+                catch { Note(T("剪贴板忙，请手动输入。", "Clipboard busy. Copy the address manually."), true, 5); }
             };
+            Reload();
+            SetLanguage();
             tick.Interval = TimeSpan.FromMilliseconds(950);
             tick.Tick += delegate { Tick(); };
             NetworkChange.NetworkAddressChanged += AddressChanged;
@@ -126,69 +139,34 @@ namespace LanRelay
                 NetworkChange.NetworkAddressChanged -= AddressChanged;
                 tick.Stop();
                 SaveSettings();
-                if (relay != null) relay.Dispose();
+                ShutdownNetwork();
+                CloseTray();
             };
             w.Loaded += delegate
             {
                 tick.Start();
-                if (invalidRules) Display(ModeSummary(), true);
+                if (damaged) ReportDamaged();
                 else if (autoStart.IsChecked == true) Start();
+#if !PREVIEW
+                if (!damaged && autoCheck.IsChecked == true) CheckVersion(false);
+#endif
             };
         }
 
         void AddressChanged(object sender, EventArgs e) { addressChanged = true; }
 
-        void Help()
+        void Navigate(string name)
         {
-            var help = Load("Help.xaml");
-            help.Owner = w;
-            help.MaxHeight = SystemParameters.WorkArea.Height - 12;
-            GetHelpText(help, relay == null ? "请先开启共享" : Endpoint);
-            ((Button)help.FindName("CloseHelp")).Click += delegate { help.Close(); };
-            help.ShowDialog();
-        }
-
-        static void GetHelpText(Window help, string s) { ((TextBlock)help.FindName("ActualAddress")).Text = s; }
-
-        void LoadSettings()
-        {
-#if PREVIEW
-            return;
-#else
-            try
+            activePage = name;
+            foreach (string page in Pages)
             {
-                var s = File.ReadAllLines(settings);
-                if (s.Length != 6) return;
-                int n; IPAddress addr;
-                if (Int32.TryParse(s[0], out n) && n >= 1024 && n <= 65535) port.Text = n.ToString();
-                autoProxy.IsChecked = s[1] != "manual";
-                string host; int p;
-                if (NetworkInfo.TryParseProxy(s[2], out host, out p)) manual = host + ":" + p;
-                if (IPAddress.TryParse(s[3], out addr) && addr.ToString() == s[3]) ip.Text = s[3];
-                autoStart.IsChecked = s[4] != "no";
-                savedLan = s[5];
+                bool selected = page == name;
+                Get<FrameworkElement>(page).Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+                var b = Get<Button>("Nav" + page);
+                b.Background = ColorOf(selected ? "#E1EBFF" : "#00FFFFFF");
+                b.Foreground = ColorOf(selected ? "#154EC2" : "#48607D");
             }
-            catch { }
-#endif
-        }
-
-        void SaveSettings()
-        {
-#if PREVIEW
-            return;
-#else
-            try
-            {
-                string host; int n;
-                if (autoProxy.IsChecked != true && NetworkInfo.TryParseProxy(upstream.Text, out host, out n))
-                    manual = host + ":" + n;
-                if (Selected != null) savedLan = Selected.Name;
-                Directory.CreateDirectory(Path.GetDirectoryName(settings));
-                File.WriteAllLines(settings, new[] {port.Text.Trim(), autoProxy.IsChecked == true ? "auto" : "manual",
-                    manual, ip.Text.Trim(), autoStart.IsChecked == true ? "yes" : "no", savedLan});
-            }
-            catch { Note("本次设置无法保存，下次请重新选择。", true, 6); }
-#endif
+            if (name == "Devices" || name == "Logs") RefreshLists(true);
         }
 
         void SetProxy()
@@ -206,60 +184,73 @@ namespace LanRelay
             SetProxy();
             UpdateAddress();
             UpdateControls();
-            if (Selected == null) Display("未找到局域网 IPv4 地址。请连接 Wi-Fi 或网线后重新检测。", true);
-            else if (upstream.Text == "") Display("未检测到系统代理。请打开代理软件，或取消勾选后填写 HTTP 代理。", true);
-            else Display("局域网与电脑代理已就绪。开启共享后，设备即可使用上方地址。", false);
+            ShowRelayInfo();
+        }
+
+        void UpdateRoute()
+        {
+            var text = Get<TextBlock>("Route");
+            text.Text = (Selected == null ? "—" : Selected.Name) + "   →   GOST   →   " +
+                (upstream.Text.Length > 0 ? upstream.Text : T("未检测到代理", "No proxy detected"));
+            text.ToolTip = text.Text;
         }
 
         void UpdateAddress()
         {
-            address.Text = Selected == null ? "等待网络连接" : Endpoint;
-            copy.IsEnabled = Selected != null && port.Text.Length > 0;
+            UpdateRoute();
+            int p;
+            bool valid = Selected != null && Int32.TryParse(port.Text, out p) && p >= 1024 && p <= 65535;
+            Get<TextBlock>("Address").Text = valid ? Endpoint : T("等待可用地址", "No address");
+            Get<Button>("Copy").IsEnabled = valid;
+            if (qrAddress != (valid ? Endpoint : ""))
+            {
+                qrAddress = valid ? Endpoint : "";
+                try { Get<Image>("QRCode").Source = valid ? Extras.Qr(Endpoint) : null; }
+                catch { Get<Image>("QRCode").Source = null; }
+            }
+            Get<Button>("ShowQR").Visibility = Get<Image>("QRCode").Source == null ? Visibility.Hidden : Visibility.Visible;
         }
 
         bool ConfirmStop()
         {
             if (relay == null || relay.Active == 0) return true;
-            return MessageBox.Show(w, "设备仍有连接，停止共享会中断当前传输。确定停止吗？", "停止共享",
-                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+            return MessageBox.Show(w, T("停止共享将中断正在传输的连接。确定停止吗？", "Stop sharing and interrupt active transfers?"),
+                "LanRelay", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
         }
 
         void UpdateControls()
         {
             bool running = relay != null, editable = !running && !starting;
-            lan.IsEnabled = autoProxy.IsEnabled = editable;
-            port.IsReadOnly = ip.IsReadOnly = !editable;
+            lan.IsEnabled = autoProxy.IsEnabled = multi.IsEnabled = auth.IsEnabled = editable;
+            port.IsReadOnly = !editable;
+            ip.IsEnabled = editable && multi.IsChecked != true;
+            user.IsEnabled = password.IsEnabled = editable && auth.IsChecked == true;
             upstream.IsReadOnly = !editable || autoProxy.IsChecked == true;
             toggle.IsEnabled = refresh.IsEnabled = !starting;
             test.IsEnabled = running && !testing;
-            Get<TextBlock>("TestText").Text = testing ? "正在测试…" : "测试连接";
-            status.Text = running ? "共享中" : starting ? "检测中" : "未开启";
+            test.Content = testing ? T("正在测试…", "Testing…") : T("测试连接", "Test proxy");
+            status.Text = running ? T("共享中","Sharing") : starting ? T("启动中","Starting") : T("未开启","Stopped");
             status.Foreground = ColorOf(running ? "#08644F" : "#53667E");
             Get<Border>("StatusBox").Background = ColorOf(running ? "#D9F5EA" : "#E5EAF2");
             Get<System.Windows.Shapes.Ellipse>("Dot").Fill = ColorOf(running ? "#059970" : "#7A899B");
-            Get<TextBlock>("ActionText").Text = running ? "停止共享" : starting ? "检查电脑代理…" : "开始共享";
-            Get<TextBlock>("ActionIcon").Text = running ? "\uE71A" : "\uE768";
+            toggle.Content = running ? T("停止共享","Stop sharing") : starting ? T("正在启动…","Starting…") : T("开始共享","Start sharing");
             toggle.Background = ColorOf(running ? "#203858" : "#225DE0");
-            if (!running) client.Text = "未连接";
+            Get<TextBlock>("SharingMode").Text = (multi.IsChecked == true ? T("多设备","Multiple devices") : T("单设备","Single device")) +
+                "    ·    " + (auth.IsChecked == true ? T("需要密码","Password required") : T("无密码，仅限可信网络","No password. Trusted networks only."));
+            RefreshTray();
         }
 
         void Display(string message, bool bad)
         {
-            if (stateInfo == message && stateBad == bad) return;
-            stateInfo = message;
             stateBad = bad;
             info.Text = message;
             info.ToolTip = message;
-            info.Foreground = ColorOf(bad ? "#AA4314" : "#435F80");
-            Get<TextBlock>("InfoIcon").Text = bad ? "\uE7BA" : "\uE946";
-            Get<TextBlock>("InfoIcon").Foreground = info.Foreground;
+            info.Foreground = ColorOf(bad ? "#A53E12" : "#435F80");
         }
 
         void Note(string message, bool bad, int seconds)
         {
-            testNote = message;
-            testBad = bad;
-            noteUntil = (int)watch.Elapsed.TotalSeconds + seconds;
+            noteUntil = watch.Elapsed.TotalSeconds + seconds;
             Display(message, bad);
         }
 
@@ -281,63 +272,92 @@ namespace LanRelay
         async void Start()
         {
             if (closing || starting || relay != null) return;
-            if (invalidRules) { Display(ModeSummary(), true); return; }
+            if (damaged) { ReportDamaged(); return; }
             int p, proxyPort;
             string host;
             LanOption option = Selected;
-            if (option == null) { Display("请先连接与设备相同的局域网，再点「重新检测」。", true); return; }
+            if (option == null) { Note(T("请连接 Wi-Fi 或网线后重新检测。","Connect to your network and detect again."),true,12); return; }
             if (!Int32.TryParse(port.Text, out p) || p < 1024 || p > 65535)
-            { Display("共享端口请填 1024 到 65535 之间的数字。", true); return; }
+            { Note(T("共享端口范围为 1024 至 65535。","Choose a port from 1024 to 65535."),true,12); return; }
             port.Text = p.ToString();
             if (autoProxy.IsChecked == true) SetProxy();
             if (!NetworkInfo.TryParseProxy(upstream.Text, out host, out proxyPort))
-            { Display("请打开系统代理，或取消「读取系统代理」并填写 HTTP 地址，如 127.0.0.1:10808。", true); return; }
+            { Note(T("请开启系统代理，或到设置中填写 HTTP 代理地址。","Enable the system proxy or enter an HTTP proxy in Settings."),true,12); return; }
             if (p == proxyPort && host != "127.0.0.1")
-            { Display("共享端口与代理端口可能冲突，请改用其他共享端口。", true); return; }
-            string pin = ip.Text.Trim();
-            IPAddress peer;
-            if (pin != "" && (!IPAddress.TryParse(pin, out peer) || peer.ToString() != pin ||
-                 IPAddress.IsLoopback(peer) || !option.IsLocalPeer(peer) || peer.Equals(option.Address)))
-            { Display("请填写与电脑同网段的设备 IPv4 地址，或留空自动绑定。", true); return; }
+            { Note(T("请为共享选择其他端口。","Choose a different sharing port."),true,12); return; }
+            string pin = multi.IsChecked == true ? "" : ip.Text.Trim();
+            if (pin.Length != 0 && !ValidPeer(pin))
+            { Note(T("请填写同一子网的设备 IPv4 地址，或留空。","Use an IPv4 address on this subnet or leave it blank."),true,12); return; }
+            string login = auth.IsChecked == true ? user.Text.Trim() : "";
+            string secret = auth.IsChecked == true ? password.Password : "";
+            if (auth.IsChecked == true && (String.IsNullOrWhiteSpace(login) || String.IsNullOrWhiteSpace(secret) ||
+                login.Contains(":") || (login+secret).Any(Char.IsControl) ||
+                Encoding.UTF8.GetByteCount(login) > 255 || Encoding.UTF8.GetByteCount(secret) > 255))
+            {
+                Navigate("Settings");
+                Note(T("请填写用户名和密码，各不超过 255 字节。用户名不能含冒号。","Enter a username and password (max 255 bytes each). No colon in the username."),true,15);
+                return;
+            }
             starting = true;
             UpdateControls();
-            testNote = null;
-            Display("正在连接 " + host + ":" + proxyPort + " …", false);
+            noteUntil = 0;
+            Display(T("检查上游代理，启动 GOST…","Checking the upstream proxy and starting GOST…"), false);
+            GostCore pending = null;
             try
             {
                 if (!await CanConnect(host, proxyPort))
-                { Display("电脑代理连接失败，请检查 Clash 是否已运行、端口是否正确。", true); return; }
+                { Note(T("电脑代理无法连接，请检查系统代理和端口。","Cannot reach the upstream proxy. Check its address and port."), true, 15); return; }
+                if (closing) return;
+                pending = await Task.Run(() => GostCore.Start(host, proxyPort));
                 if (closing) return;
 #if PREVIEW
-                relay = new Relay(option, 0, host, proxyPort, pin, true, currentPolicy);
+                bool loopback = true;
 #else
-                relay = new Relay(option, p, host, proxyPort, pin, false, currentPolicy);
+                bool loopback = false;
 #endif
-                SaveSettings();
-                previous = 0;
+                relay = new Relay(option, loopback ? 0 : p, "127.0.0.1", pending.Port, pin, loopback,
+                    currentPolicy, multi.IsChecked == true, login, secret, devicePolicies, blocked);
+                core = pending;
+                pending = null;
+                previous = previousUp = 0;
                 lastTick = watch.ElapsedMilliseconds;
-                total.Text = "0 MiB";
+                Get<TextBlock>("Total").Text = "0 MiB";
+                SaveSettings();
                 ShowRelayInfo();
+                RefreshLists(true);
             }
-            catch (SocketException ex)
+            catch (SocketException)
+            { Note(T("共享端口不可用，请换一个端口再试。","Cannot bind to that port. Try another port."),true,15); }
+            catch (Exception ex)
             {
-                Display(ex.SocketErrorCode == SocketError.AddressAlreadyInUse || ex.SocketErrorCode == SocketError.AccessDenied
-                    ? "端口已被占用或保留。请换一个共享端口，如 18081，再开启共享。"
-                    : "无法监听所选网卡，请重新检测或更换端口。", true);
+                ShutdownNetwork();
+                Note(T("启动失败。","Start failed. ") + ex.GetBaseException().Message,true,22);
             }
-            catch (Exception ex) { Display("共享未启动。" + ex.Message, true); }
-            finally { starting = false; UpdateControls(); }
+            finally
+            {
+                if (pending != null) pending.Dispose();
+                starting = false;
+                if (!closing) UpdateControls();
+            }
+        }
+
+        void ShutdownNetwork()
+        {
+            if (relay != null) relay.Dispose();
+            relay = null;
+            if (core != null) core.Dispose();
+            core = null;
         }
 
         void Stop(string message, bool bad)
         {
-            if (relay != null) relay.Dispose();
-            relay = null;
-            speed.Text = "0 KiB/s";
-            testNote = null;
+            ShutdownNetwork();
             testing = false;
+            Get<TextBlock>("Client").Text = "0";
+            Get<TextBlock>("Up").Text = Get<TextBlock>("Down").Text = "0 KiB/s";
             UpdateControls();
-            Display(message, bad);
+            RefreshLists(true);
+            Note(message, bad, bad ? 20 : 5);
         }
 
         static string Size(double n, bool rate)
@@ -353,45 +373,59 @@ namespace LanRelay
         {
             if (relay == null)
             {
-                if (testNote != null && watch.Elapsed.TotalSeconds >= noteUntil)
-                { testNote = null; Display("共享未开启。更新时请保持电脑和代理软件运行。", false); }
+                if (!starting && noteUntil > 0 && watch.Elapsed.TotalSeconds >= noteUntil) ShowRelayInfo();
                 return;
             }
-            if (relay.Failed) { Stop("网络连接中断。请在联网后重新检测。", true); return; }
+            if (!core.Running || relay.Failed)
+            {
+                Stop(T("GOST 或网络连接已中断，共享已停止。","GOST or the network stopped. Sharing is off."), true);
+                return;
+            }
             if (addressChanged)
             {
                 addressChanged = false;
-                var current = Selected;
-                if (current == null || !NetworkInfo.GetLanOptions().Exists(x =>
-                    x.Address.Equals(current.Address) && x.Mask.Equals(current.Mask) && x.Name == current.Name))
+                var option = Selected;
+                if (option == null || !NetworkInfo.GetLanOptions().Exists(x =>
+                    x.Address.Equals(option.Address) && x.Mask.Equals(option.Mask) && x.Name == option.Name))
                 {
-                    Stop("原网卡地址已失效，请点「重新检测」后再开启共享。", true);
+                    Stop(T("网卡地址已变化，请重新检测。","Network address changed. Detect again."), true);
                     return;
                 }
             }
-            long now = watch.ElapsedMilliseconds, n = relay.Bytes;
-            speed.Text = Size(1000.0 * (n - previous) / Math.Max(1, now - lastTick), true);
-            total.Text = Size(n, false);
-            previous = n;
-            lastTick = now;
+            long now = watch.ElapsedMilliseconds, n = relay.Bytes, u = relay.Uploaded;
+            double scale = 1000.0 / Math.Max(1, now - lastTick);
+            Get<TextBlock>("Down").Text = Size((n - previous) * scale, true);
+            Get<TextBlock>("Up").Text = Size((u - previousUp) * scale, true);
+            var total = Get<TextBlock>("Total");
+            total.Text = Size(n + u, false);
+            total.ToolTip = "↓ " + Size(n,false) + "    ↑ " + Size(u,false);
+            Get<TextBlock>("Client").Text = relay.Devices().Count(d => d.Active > 0).ToString();
+            previous = n; previousUp = u; lastTick = now;
+            RefreshLists(false);
             ShowRelayInfo();
         }
 
         void ShowRelayInfo()
         {
-            client.Text = String.IsNullOrEmpty(relay.Peer) ? "等待连接" : relay.Peer;
-            client.FontSize = String.IsNullOrEmpty(relay.Peer) ? 17 : 20;
-            if (testNote != null && watch.Elapsed.TotalSeconds < noteUntil) { Display(testNote, testBad); return; }
-            if (!String.IsNullOrEmpty(relay.Notice)) Display(relay.Notice, true);
+            if (watch.Elapsed.TotalSeconds < noteUntil) return;
+            noteUntil = 0;
+            if (damaged) { ReportDamaged(); return; }
+            if (relay == null)
+            {
+                if (Selected == null) Display(T("没有可用网卡。请连接 Wi-Fi 或网线。","No adapter. Connect Wi-Fi or Ethernet."), true);
+                else if (upstream.Text.Length == 0) Display(T("请开启系统代理或填写 HTTP 上游。","Enable the system proxy or enter an upstream."),true);
+                else Display(T("已就绪，开启共享后可在设备上使用。","Ready. Start sharing to connect your devices."),false);
+            }
             else if (relay.Active > 0)
-                Display("正在转发 " + relay.Active + " 路连接，最近访问 " + relay.LastHost, false);
-            else if (relay.Bytes > 0)
-                Display("暂无传输。切换设备时，可停止共享后重新开启。", false);
-            else Display(ModeSummary(), false);
+                Display(T("活动连接  ", "Active connections  ") + relay.Active + "    ·    " + relay.LastHost, false);
+            else if (relay.Notice != null)
+                Display(english ? "Check Activity for recent denials or connection failures." : relay.Notice, true);
+            else if (multi.IsChecked != true && !String.IsNullOrEmpty(relay.Peer))
+                Display(T("已绑定  ", "Bound to  ") + relay.Peer + T("，停止后可更换设备。", ". Stop to change devices."), false);
+            else Display(T("正在等待设备连接，请确认设备与电脑位于同一子网。","Waiting for a device on this subnet."), false);
         }
 
-        // Verify real TLS through the local listener, without using a system proxy twice.
-        static async Task<bool> CheckHost(string proxy, string name)
+        static async Task<bool> CheckHost(string proxy, string name, string authHeader)
         {
             using (var c = new TcpClient(AddressFamily.InterNetwork))
             {
@@ -403,7 +437,7 @@ namespace LanRelay
                         await c.ConnectAsync(uri.Host, uri.Port).ConfigureAwait(false);
                         var stream = c.GetStream();
                         string dest = name.Contains(":") ? "[" + name + "]" : name;
-                        var bytes = Encoding.ASCII.GetBytes("CONNECT " + dest + ":443 HTTP/1.1\r\nHost: " + dest + ":443\r\n\r\n");
+                        var bytes = Encoding.ASCII.GetBytes("CONNECT " + dest + ":443 HTTP/1.1\r\nHost: " + dest + ":443\r\n" + authHeader + "\r\n");
                         await stream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
                         string header = "";
                         byte[] one = new byte[1];
@@ -436,20 +470,21 @@ namespace LanRelay
 #else
             string endpoint = Endpoint;
 #endif
-            Note("正在通过共享代理验证 HTTPS 连接…", false, 14);
+            string header = auth.IsChecked != true ? "" : "Proxy-Authorization: Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user.Text.Trim() + ":" + password.Password)) + "\r\n";
+            Note(T("正在验证 HTTPS 连接…", "Testing HTTPS connectivity…"), false, 14);
             string[] sites = original.Mode == AccessMode.All
                 ? new[] { "www.google.com", "github.com" }
                 : original.RulesText.Split(new[]{'\r', '\n'}, StringSplitOptions.RemoveEmptyEntries);
             string first = sites[0];
-            Task<bool> a = CheckHost(endpoint, first);
-            Task<bool> b = sites.Length >= 2 ? CheckHost(endpoint, sites[1]) : Task.FromResult(true);
+            Task<bool> a = CheckHost(endpoint, first, header);
+            Task<bool> b = sites.Length >= 2 ? CheckHost(endpoint, sites[1], header) : Task.FromResult(true);
             await Task.WhenAll(a, b);
             if (closing || relay != current) return;
             if (original == currentPolicy)
             {
-                string result = first + (a.Result ? " 通过" : " 未通过");
-                if (sites.Length >= 2) result += "    ·    " + sites[1] + (b.Result ? " 通过" : " 未通过");
-                Note("本机 HTTPS 测试    " + result, !(a.Result && b.Result), 20);
+                string result = first + (a.Result ? T(" 通过", " OK") : T(" 未通过", " failed"));
+                if (sites.Length >= 2) result += "    ·    " + sites[1] + (b.Result ? T(" 通过", " OK") : T(" 未通过", " failed"));
+                Note(T("本机测试    ", "Local test    ") + result, !(a.Result && b.Result), 20);
             }
             testing = false;
             UpdateControls();
@@ -467,7 +502,7 @@ namespace LanRelay
                 try { first = singleton.WaitOne(0); } catch (AbandonedMutexException) { first = true; }
                 if (!first)
                 {
-                    MessageBox.Show("程序已在运行，请从任务栏打开原窗口。", "LanRelay 局域网代理共享");
+                    MessageBox.Show("程序已在运行，请从系统托盘打开。\nLanRelay is already running. Check the tray.", "LanRelay 局域网代理共享");
                     return;
                 }
                 try
@@ -476,92 +511,9 @@ namespace LanRelay
                     var ui = new AppUI();
                     app.Run(ui.w);
                 }
-                catch (Exception ex) { MessageBox.Show("启动失败。" + ex.GetBaseException().Message, "LanRelay 局域网代理共享"); }
+                catch (Exception ex) { MessageBox.Show("启动失败 / Startup failed. " + ex.GetBaseException().Message, "LanRelay 局域网代理共享"); }
                 finally { singleton.ReleaseMutex(); }
             }
         }
-#if PREVIEW
-        static void Preview(string[] args)
-        {
-            var app = new Application();
-            var ui = new AppUI();
-            ui.w.Loaded += async delegate
-            {
-                try
-                {
-                    for (int i=0; i<60 && ui.starting; i++) await Task.Delay(100);
-                    if (ui.relay == null) throw new Exception(ui.info.Text);
-                    await Task.Delay(300);
-                    var sample = new LanOption { Name = "Wi-Fi", Address = IPAddress.Parse("192.168.1.100"),
-                        Mask = IPAddress.Parse("255.255.255.0") };
-                    ui.lan.ItemsSource = new[]{sample};
-                    ui.lan.SelectedItem = sample;
-                    ui.upstream.Text = "127.0.0.1:7890";
-                    await Task.Delay(120);
-                    Capture(ui.w, args[0]);
-                    ui.RunTests();
-                    for (int i=0; i<160 && ui.testing; i++) await Task.Delay(100);
-                    Console.WriteLine(ui.info.Text);
-                    if (ui.testBad || ui.testing) Environment.ExitCode = 2;
-                    var dialog = ui.RulesWindow();
-                    dialog.WindowStartupLocation = WindowStartupLocation.Manual;
-                    dialog.ShowInTaskbar = false; dialog.ShowActivated = false; dialog.Left = -5000;
-                    dialog.Show();
-                    ((Button)dialog.FindName("Google")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await Task.Delay(120);
-                    if (args.Length > 3) Capture(dialog, args[3]);
-                    ((Button)dialog.FindName("Apply")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    if (ui.currentPolicy.Mode != AccessMode.Custom || !ui.currentPolicy.Allows("www.google.com",443,true)
-                        || ui.currentPolicy.Allows("apple.com",443,true)) throw new Exception("Custom mode failed");
-                    ui.Get<Button>("AllowAll").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    if (ui.currentPolicy.Mode != AccessMode.All) throw new Exception("All mode failed");
-                    ui.Get<Button>("Custom").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    if (ui.currentPolicy.Mode != AccessMode.Custom) throw new Exception("Custom mode recall failed");
-                    Console.WriteLine("GUI shortcut and rule editing tests passed");
-                    ui.Get<Button>("AllowAll").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    ui.Stop("共享已停止。可以调整网卡、端口和代理设置。", false);
-                    await Task.Delay(150);
-                    Capture(ui.w, args[1]);
-                    ui.savedLan = ""; ui.lan.SelectedItem = null; ui.Reload();
-                    ui.Start();
-                    for (int i=0; i<60 && ui.starting; i++) await Task.Delay(100);
-                    if (ui.relay == null) throw new Exception("Restart failed: "+ui.info.Text);
-                    ui.Stop("已停止", false);
-                    ui.port.Text = "65536";
-                    ui.Start();
-                    if (!ui.stateBad || ui.relay != null) throw new Exception("Invalid port accepted");
-                    ui.port.Text = "18080";
-                    ui.ip.Text = "192.0.2.123";
-                    ui.Start();
-                    if (!ui.stateBad || ui.relay != null) throw new Exception("Off-LAN peer accepted");
-                    ui.ip.Clear();
-                    Console.WriteLine("Restart, invalid port and off-subnet IP tests passed");
-                    var help = Load("Help.xaml");
-                    GetHelpText(help, "192.168.1.100:18080");
-                    help.WindowStartupLocation=WindowStartupLocation.Manual;
-                    help.ShowInTaskbar = false; help.ShowActivated = false; help.Left = -5000;
-                    help.Show();
-                    await Task.Delay(150);
-                    Capture(help, args[2]);
-                    help.Close();
-                }
-                catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
-                finally { ui.w.Close(); }
-            };
-            ui.w.ShowInTaskbar=false; ui.w.ShowActivated=false;
-            ui.w.WindowStartupLocation=WindowStartupLocation.Manual; ui.w.Left = -5000;
-            app.Run(ui.w);
-        }
-        static void Capture(Window window, string name)
-        {
-            var content = (FrameworkElement)window.Content;
-            content.UpdateLayout();
-            var bitmap = new RenderTargetBitmap((int)content.ActualWidth, (int)content.ActualHeight,96,96,PixelFormats.Pbgra32);
-            bitmap.Render(content);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using (var f = File.Create(name)) encoder.Save(f);
-        }
-#endif
     }
 }

@@ -20,6 +20,9 @@ Thumbs.db
 
 # Local settings, proxy secrets and device artifacts
 options.txt
+rules.txt
+preferences-v2.json
+*.nupkg
 .env
 .env.*
 *.pfx
